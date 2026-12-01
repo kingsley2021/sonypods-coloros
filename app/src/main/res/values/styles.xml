@@ -74,4 +74,18 @@
 
     <style name="Theme.CouiSonyPods" parent="Theme.CouiSonyPods.Light" />
     <style name="Theme.CouiSonyPods.Popup" parent="Theme.CouiSonyPods.Popup.Light" />
+
+    <style name="Theme.CouiSonyPods.TransparentTrampoline" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

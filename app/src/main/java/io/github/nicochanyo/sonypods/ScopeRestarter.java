@@ -138,6 +138,27 @@ public final class ScopeRestarter {
         runAsync(cmd, cb);
     }
 
+    /** Launches OPPO Melody's built-in PersonalDress gallery directly with a spoofed flagship product_id. */
+    public static void openMelodyPersonalDressAsRootAsync(String mac, String deviceName, Callback cb) {
+        String cleanMac = (mac != null && mac.trim().matches("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$"))
+                ? mac.trim().toUpperCase(java.util.Locale.US)
+                : "50:4E:59:00:00:01";
+        String safeName = (deviceName != null)
+                ? deviceName.replaceAll("[^A-Za-z0-9 _.-]", "").trim()
+                : "";
+        if (safeName.isEmpty()) {
+            safeName = "Sony Headphones";
+        }
+        String cmd = "am start -n com.oplus.melody/com.oplus.melody.ui.component.detail.dress.PersonalDressActivity"
+                + " --es device_mac_info '" + cleanMac + "'"
+                + " --es product_id '067410'"
+                + " --es device_name '" + safeName + "'"
+                + " --es product_color '2'"
+                + " --es new_dress_mark 'false'"
+                + " --ez sonypods_dress_session true";
+        runAsync(cmd, cb);
+    }
+
     private static void runAsync(String shellCmd, Callback cb) {
         new Thread(() -> {
             ExecResult res = runRootCommand(shellCmd, 12);

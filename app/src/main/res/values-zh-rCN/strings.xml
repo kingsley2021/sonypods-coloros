@@ -28,11 +28,11 @@
     <!-- Top Status Card -->
     <string name="status_title_active">模块已启用</string>
     <string name="status_title_inactive">模块未启用</string>
-    <string name="status_sub_active">v1.0.4 · API 102</string>
+    <string name="status_sub_active">v1.0.5 · API 102</string>
     <string name="status_sub_inactive">请在 LSPosed 勾选作用域并重启蓝牙</string>
     <string name="badge_api_102">API 102</string>
 
-    <string name="chip_version">v1.0.4</string>
+    <string name="chip_version">v1.0.5</string>
     <string name="chip_coloros">ColorOS 16/17</string>
     <string name="chip_lsposed">API 102</string>
 
@@ -231,6 +231,8 @@
     <string name="btn_update_download">下载更新 APK</string>
     <string name="btn_update_open_repo">打开仓库页面</string>
     <string name="dialog_changelog_title">更新日志</string>
+    <string name="changelog_v105_title">v1.0.5</string>
+    <string name="changelog_v105_body" formatted="false">• 新增开盖弹窗主题：整合欢律个性化主题与自定义装扮，亦支持本地图片／视频背景叠加 Sony 耳机图标\n• 优化动效与辨识度：对齐官方视频播放与自动关闭时序，支持深浅色切换及电量文字平滑变色过渡\n• 完善主题商店体验：实时同步下载进度与「使用中」标签，标注耳机提示音不支持，并修复无网络提示与弹窗回退问题</string>
     <string name="changelog_v104_title">v1.0.4</string>
     <string name="changelog_v104_body" formatted="false">• 大幅优化蓝牙扫描省电策略：改为三段式自动降频与单频低功耗待机，兼顾开盖秒弹速度并显著降低待机耗电\n• 优化耳机连接后的后台轮询机制，消除线程高频空转并拉长熄屏轮询间隔\n• 精简非调试模式下的后台日志输出，进一步减少系统唤醒</string>
     <string name="changelog_v103_title">v1.0.3</string>
@@ -304,4 +306,21 @@
     <string name="toast_custom_art_cleared">已恢复默认图标</string>
     <string name="toast_native_panel_failed">无法打开控制卡，请确认耳机已连接并已重启作用域</string>
     <string name="toast_preview_popup_failed">无法显示开盖弹窗预览</string>
+    <string name="pref_popup_theme_title">弹窗主题</string>
+    <string name="pref_popup_theme_summary">接入欢律个性装扮或应用本地图片／视频弹窗</string>
+    <string name="pref_popup_theme_default">默认（官方去背图）</string>
+    <string name="popup_theme_sheet_sub">应用欢律官方弹窗主题、自定义装扮或本地图片／视频</string>
+    <string name="popup_theme_cur_label">当前主题：%1$s</string>
+    <string name="popup_theme_open_melody">前往欢律个性装扮选择主题</string>
+    <string name="popup_theme_open_melody_sub">可浏览官方动效与自定义装扮，点击「应用」即自动同步</string>
+    <string name="popup_theme_pick_local">从本地选择图片或视频</string>
+    <string name="popup_theme_pick_local_sub">支持 PNG／JPG／WebP 与 MP4 循环动画</string>
+    <string name="popup_theme_sound_title">开盖提示音（手机端播放）</string>
+    <string name="popup_theme_sound_sub">弹窗出现时播放该主题的预览提示音</string>
+    <string name="popup_theme_clear">恢复默认弹窗</string>
+    <string name="popup_theme_preview">预览弹窗效果</string>
+    <string name="toast_popup_theme_applied">已应用弹窗主题：%1$s</string>
+    <string name="toast_popup_theme_failed">弹窗主题应用失败：%1$s</string>
+    <string name="toast_popup_theme_cleared">已恢复默认弹窗</string>
+    <string name="toast_popup_theme_open_failed">无法打开欢律个性装扮页面</string>
 </resources>

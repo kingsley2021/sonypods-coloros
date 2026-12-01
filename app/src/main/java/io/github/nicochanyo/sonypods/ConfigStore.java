@@ -38,11 +38,28 @@ public final class ConfigStore {
     public static final String ACTION_HANDOVER = "sonypods.coloros.action.HANDOVER";
     public static final String ACTION_SHOW_OPEN_POPUP = "sonypods.coloros.action.SHOW_OPEN_POPUP";
     public static final String ACTION_PAIR_STATUS = "sonypods.coloros.action.PAIR_STATUS";
+    public static final String ACTION_APPLY_POPUP_THEME = "sonypods.coloros.action.APPLY_POPUP_THEME";
+    public static final String ACTION_POPUP_THEME_UPDATED = "sonypods.coloros.action.POPUP_THEME_UPDATED";
+    public static final String ACTION_OPEN_MELODY_THEME = "sonypods.coloros.action.OPEN_MELODY_THEME";
     public static final String EXTRA_DEVICE = "device";
     public static final String EXTRA_MODEL = "model";
     public static final String EXTRA_BOND_STATE = "bond_state";
     public static final String EXTRA_IS_CONNECTED = "is_connected";
     public static final String EXTRA_PAIR_STATE = "pair_state";
+    public static final String EXTRA_THEME_ID = "theme_id";
+    public static final String EXTRA_THEME_TITLE = "theme_title";
+    public static final String EXTRA_THEME_SOURCE = "theme_source";
+    public static final String EXTRA_THEME_ANIM_URL = "theme_anim_url";
+    public static final String EXTRA_THEME_DARK_ANIM_URL = "theme_dark_anim_url";
+    public static final String EXTRA_THEME_CARD_ZIP_URL = "theme_card_zip_url";
+    public static final String EXTRA_THEME_PREVIEW_URL = "theme_preview_url";
+    public static final String EXTRA_THEME_TONE_URL = "theme_tone_url";
+    public static final String EXTRA_THEME_LOCAL_URI = "theme_local_uri";
+    public static final String EXTRA_THEME_LIGHT_ZIP_URI = "theme_light_zip_uri";
+    public static final String EXTRA_THEME_DARK_ZIP_URI = "theme_dark_zip_uri";
+    public static final String EXTRA_THEME_TONE_LOCAL_URI = "theme_tone_local_uri";
+    public static final String EXTRA_THEME_BLUR = "theme_blur";
+    public static final String EXTRA_THEME_VERSION = "theme_version";
 
     public static final String CMD_SET_ANC = "set_anc";
     public static final String CMD_CYCLE_ANC = "cycle_anc";
@@ -111,6 +128,13 @@ public final class ConfigStore {
     public static final String KEY_DEFAULT_VOICE_FOCUS = "default_voice_focus";
     public static final String KEY_CUSTOM_MODEL_OVERRIDE = "custom_model_override";
     public static final String KEY_CUSTOM_ARTWORK_URI = "custom_artwork_uri";
+    public static final String KEY_POPUP_THEME_RENDER_MODE = "popup_theme_render_mode";
+    public static final int POPUP_THEME_MODE_FULL = 0;
+    public static final int POPUP_THEME_MODE_OVERLAY_SONY = 1;
+    public static final String KEY_POPUP_THEME_SOUND = "popup_theme_sound_enabled";
+    public static final String KEY_POPUP_THEME_ID = "popup_theme_id";
+    public static final String KEY_POPUP_THEME_TITLE = "popup_theme_title";
+    public static final String KEY_POPUP_THEME_VERSION = "popup_theme_version";
     public static final String KEY_DEBUG_MODE = "debug_mode";
 
     public static final String KEY_APP_LANG = "app_lang";
@@ -161,6 +185,11 @@ public final class ConfigStore {
         public boolean defaultVoiceFocus = false;
         public String customModelOverride = "";
         public String customArtworkUri = "";
+        public int popupThemeRenderMode = POPUP_THEME_MODE_OVERLAY_SONY;
+        public boolean popupThemeSound = true;
+        public String popupThemeId = "";
+        public String popupThemeTitle = "";
+        public long popupThemeVersion = 0L;
         public boolean debugMode = false;
 
         public SettingsData copy() {
@@ -181,6 +210,11 @@ public final class ConfigStore {
             s.defaultVoiceFocus = defaultVoiceFocus;
             s.customModelOverride = customModelOverride;
             s.customArtworkUri = customArtworkUri;
+            s.popupThemeRenderMode = popupThemeRenderMode;
+            s.popupThemeSound = popupThemeSound;
+            s.popupThemeId = popupThemeId;
+            s.popupThemeTitle = popupThemeTitle;
+            s.popupThemeVersion = popupThemeVersion;
             s.debugMode = debugMode;
             return s;
         }
@@ -593,6 +627,12 @@ public final class ConfigStore {
         s.defaultVoiceFocus = sp.getBoolean(KEY_DEFAULT_VOICE_FOCUS, false);
         s.customModelOverride = safeTrim(sp.getString(KEY_CUSTOM_MODEL_OVERRIDE, ""));
         s.customArtworkUri = safeTrim(sp.getString(KEY_CUSTOM_ARTWORK_URI, ""));
+        s.popupThemeRenderMode = normalizePopupThemeRenderMode(
+                sp.getInt(KEY_POPUP_THEME_RENDER_MODE, POPUP_THEME_MODE_FULL));
+        s.popupThemeSound = sp.getBoolean(KEY_POPUP_THEME_SOUND, true);
+        s.popupThemeId = safeTrim(sp.getString(KEY_POPUP_THEME_ID, ""));
+        s.popupThemeTitle = safeTrim(sp.getString(KEY_POPUP_THEME_TITLE, ""));
+        s.popupThemeVersion = sp.getLong(KEY_POPUP_THEME_VERSION, 0L);
         s.debugMode = sp.getBoolean(KEY_DEBUG_MODE, false);
         return s;
     }
@@ -618,8 +658,18 @@ public final class ConfigStore {
         s.defaultVoiceFocus = getBool(map, KEY_DEFAULT_VOICE_FOCUS, false);
         s.customModelOverride = getString(map, KEY_CUSTOM_MODEL_OVERRIDE, "");
         s.customArtworkUri = getString(map, KEY_CUSTOM_ARTWORK_URI, "");
+        s.popupThemeRenderMode = normalizePopupThemeRenderMode(
+                getInt(map, KEY_POPUP_THEME_RENDER_MODE, POPUP_THEME_MODE_FULL));
+        s.popupThemeSound = getBool(map, KEY_POPUP_THEME_SOUND, true);
+        s.popupThemeId = getString(map, KEY_POPUP_THEME_ID, "");
+        s.popupThemeTitle = getString(map, KEY_POPUP_THEME_TITLE, "");
+        s.popupThemeVersion = getLong(map, KEY_POPUP_THEME_VERSION, 0L);
         s.debugMode = getBool(map, KEY_DEBUG_MODE, false);
         return s;
+    }
+
+    public static int normalizePopupThemeRenderMode(int raw) {
+        return POPUP_THEME_MODE_OVERLAY_SONY;
     }
 
     private static boolean getBool(Map<String, Object> map, String key, boolean def) {
@@ -630,6 +680,11 @@ public final class ConfigStore {
     private static int getInt(Map<String, Object> map, String key, int def) {
         Object v = map.get(key);
         return v instanceof Number ? ((Number) v).intValue() : def;
+    }
+
+    private static long getLong(Map<String, Object> map, String key, long def) {
+        Object v = map.get(key);
+        return v instanceof Number ? ((Number) v).longValue() : def;
     }
 
     private static String getString(Map<String, Object> map, String key, String def) {
@@ -659,6 +714,11 @@ public final class ConfigStore {
         map.put(KEY_DEFAULT_VOICE_FOCUS, s.defaultVoiceFocus);
         map.put(KEY_CUSTOM_MODEL_OVERRIDE, safeTrim(s.customModelOverride));
         map.put(KEY_CUSTOM_ARTWORK_URI, safeTrim(s.customArtworkUri));
+        map.put(KEY_POPUP_THEME_RENDER_MODE, normalizePopupThemeRenderMode(s.popupThemeRenderMode));
+        map.put(KEY_POPUP_THEME_SOUND, s.popupThemeSound);
+        map.put(KEY_POPUP_THEME_ID, safeTrim(s.popupThemeId));
+        map.put(KEY_POPUP_THEME_TITLE, safeTrim(s.popupThemeTitle));
+        map.put(KEY_POPUP_THEME_VERSION, s.popupThemeVersion);
         map.put(KEY_DEBUG_MODE, s.debugMode);
         return map;
     }
@@ -684,6 +744,11 @@ public final class ConfigStore {
                 .putBoolean(KEY_DEFAULT_VOICE_FOCUS, s.defaultVoiceFocus)
                 .putString(KEY_CUSTOM_MODEL_OVERRIDE, safeTrim(s.customModelOverride))
                 .putString(KEY_CUSTOM_ARTWORK_URI, safeTrim(s.customArtworkUri))
+                .putInt(KEY_POPUP_THEME_RENDER_MODE, normalizePopupThemeRenderMode(s.popupThemeRenderMode))
+                .putBoolean(KEY_POPUP_THEME_SOUND, s.popupThemeSound)
+                .putString(KEY_POPUP_THEME_ID, safeTrim(s.popupThemeId))
+                .putString(KEY_POPUP_THEME_TITLE, safeTrim(s.popupThemeTitle))
+                .putLong(KEY_POPUP_THEME_VERSION, s.popupThemeVersion)
                 .putBoolean(KEY_DEBUG_MODE, s.debugMode)
                 .apply();
     }
@@ -1341,6 +1406,11 @@ public final class ConfigStore {
         public volatile boolean defaultVoiceFocus = false;
         public volatile String customModelOverride = "";
         public volatile String customArtworkUri = "";
+        public volatile int popupThemeRenderMode = POPUP_THEME_MODE_OVERLAY_SONY;
+        public volatile boolean popupThemeSound = true;
+        public volatile String popupThemeId = "";
+        public volatile String popupThemeTitle = "";
+        public volatile long popupThemeVersion = 0L;
         public volatile boolean debugMode = false;
 
         public HookConfig(XposedModule module) {
@@ -1389,6 +1459,12 @@ public final class ConfigStore {
                 defaultVoiceFocus = remotePrefs.getBoolean(KEY_DEFAULT_VOICE_FOCUS, false);
                 customModelOverride = safeTrim(remotePrefs.getString(KEY_CUSTOM_MODEL_OVERRIDE, ""));
                 customArtworkUri = safeTrim(remotePrefs.getString(KEY_CUSTOM_ARTWORK_URI, ""));
+                popupThemeRenderMode = normalizePopupThemeRenderMode(
+                        remotePrefs.getInt(KEY_POPUP_THEME_RENDER_MODE, POPUP_THEME_MODE_FULL));
+                popupThemeSound = remotePrefs.getBoolean(KEY_POPUP_THEME_SOUND, true);
+                popupThemeId = safeTrim(remotePrefs.getString(KEY_POPUP_THEME_ID, ""));
+                popupThemeTitle = safeTrim(remotePrefs.getString(KEY_POPUP_THEME_TITLE, ""));
+                popupThemeVersion = remotePrefs.getLong(KEY_POPUP_THEME_VERSION, 0L);
                 debugMode = remotePrefs.getBoolean(KEY_DEBUG_MODE, false);
                 XposedCompat.setVerboseDebug(debugMode);
             } catch (Throwable t) {

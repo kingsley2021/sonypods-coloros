@@ -65,6 +65,15 @@ public final class SonyAssetProvider extends ContentProvider {
                 .build();
     }
 
+    public static Uri buildThemeSlotUri(String slot) {
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(AUTHORITY)
+                .appendPath("theme")
+                .appendPath(slot != null ? slot : "meta")
+                .build();
+    }
+
     /**
      * Loads official cached PNG or custom PNG via ContentProvider IPC / caller cache / CDN,
      * falling back to transparent {@link SonyArtworkFallback} if unavailable synchronously.
@@ -376,6 +385,14 @@ public final class SonyAssetProvider extends ContentProvider {
             }
             throw new FileNotFoundException("No custom image");
         }
+        if ("theme".equals(kind) && segs.size() >= 2) {
+            String slot = segs.get(1);
+            File f = PopupThemeManager.getActiveSlotFile(ctx, slot);
+            if (f != null && f.exists() && f.length() > 0) {
+                return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+            }
+            throw new FileNotFoundException("Theme slot unavailable: " + slot);
+        }
         if ("artwork".equals(kind) && segs.size() >= 2) {
             String model = segs.get(1);
             int color = -1;
@@ -403,11 +420,48 @@ public final class SonyAssetProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        if (uri != null) {
+            List<String> segs = uri.getPathSegments();
+            if (segs.size() >= 2 && "theme".equals(segs.get(0))) {
+                String slot = segs.get(1);
+                if ("meta".equals(slot)) return "application/json";
+                Context ctx = getContext();
+                File f = ctx != null ? PopupThemeManager.getActiveSlotFile(ctx, slot) : null;
+                if (f != null) {
+                    String n = f.getName().toLowerCase(Locale.US);
+                    if (n.endsWith(".mp4")) return "video/mp4";
+                    if (n.endsWith(".mp3")) return "audio/mpeg";
+                    if (n.endsWith(".json")) return "application/json";
+                    if (n.endsWith(".webp")) return "image/webp";
+                    if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+                }
+            }
+        }
         return "image/png";
     }
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+        if (uri == null) return null;
+        List<String> segs = uri.getPathSegments();
+        Context ctx = getContext();
+        if (ctx != null && segs.size() >= 2 && "theme".equals(segs.get(0)) && "status".equals(segs.get(1))) {
+            PopupThemeManager.PopupThemeMeta meta = PopupThemeManager.readActiveMeta(ctx);
+            ConfigStore.SettingsData sd = ConfigStore.loadFromPrefs(ConfigStore.openAppPrefs(ctx).prefs);
+            String themeId = (meta != null && meta.themeId != null) ? meta.themeId : "";
+            String title = (meta != null && meta.title != null) ? meta.title : "";
+            long versionTs = meta != null ? meta.versionTs : sd.popupThemeVersion;
+            android.database.MatrixCursor mc = new android.database.MatrixCursor(
+                    new String[]{"themeId", "title", "versionTs", "renderMode", "sound"});
+            mc.addRow(new Object[]{
+                    themeId,
+                    title,
+                    versionTs,
+                    ConfigStore.normalizePopupThemeRenderMode(sd.popupThemeRenderMode),
+                    sd.popupThemeSound ? 1 : 0
+            });
+            return mc;
+        }
         return null;
     }
 

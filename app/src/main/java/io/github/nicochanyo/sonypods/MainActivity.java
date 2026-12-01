@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     private static final String PKG_MYDEVICES = "com.heytap.mydevices";
     private static final long SLIDER_SYNC_DELAY_MS = 250L;
     private static final int REQ_PICK_PNG = 201;
+    private static final int REQ_PICK_THEME_MEDIA = 202;
 
     private static final int TAB_HEADSET = 0;
     private static final int TAB_INTEGRATION = 1;
@@ -217,6 +218,9 @@ public class MainActivity extends Activity {
     private View divOpenPopupMode;
     private View rowOpenPopupMode;
     private TextView tvOpenPopupModeVal;
+    private View divPopupTheme;
+    private View rowPopupTheme;
+    private TextView tvPopupThemeVal;
     private Switch swSuppressNativePairing;
     private ImageView ivRootIcon;
     private TextView tvRootStatus;
@@ -289,6 +293,11 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
+            if (intent != null && ConfigStore.ACTION_POPUP_THEME_UPDATED.equals(intent.getAction())) {
+                reloadLocalConfigData();
+                syncUiState();
+                return;
+            }
             refreshHeadsetStateUi();
         }
     };
@@ -372,11 +381,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         IntentFilter filter = new IntentFilter(ConfigStore.ACTION_STATE_CHANGED);
+        filter.addAction(ConfigStore.ACTION_POPUP_THEME_UPDATED);
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_EXPORTED);
         } else {
             registerReceiver(stateReceiver, filter);
         }
+        reloadLocalConfigData();
+        syncUiState();
         if (livingFlowUi) {
             int curAccent = DynamicThemeHelper.getAccent(this);
             if (curAccent != lastAppliedAccent) {
@@ -430,6 +442,34 @@ public class MainActivity extends Activity {
                     }
                 });
             }, "SonyPods-ImportArt").start();
+        } else if (requestCode == REQ_PICK_THEME_MEDIA && resultCode == RESULT_OK
+                && resultIntent != null && resultIntent.getData() != null) {
+            final Uri picked = resultIntent.getData();
+            new Thread(() -> {
+                PopupThemeManager.InstallResult res =
+                        PopupThemeManager.installFromLocalUriBlocking(this, picked, null);
+                runOnUiThread(() -> {
+                    reloadLocalConfigData();
+                    syncUiState();
+                    Toast.makeText(
+                            this,
+                            res.ok ? getString(R.string.toast_popup_theme_applied, res.title)
+                                   : getString(R.string.toast_popup_theme_failed, res.error),
+                            Toast.LENGTH_SHORT).show();
+                });
+            }, "SonyPods-ImportTheme").start();
+        }
+    }
+
+    private void reloadLocalConfigData() {
+        if (prefs == null) return;
+        ConfigStore.SettingsData fresh = ConfigStore.loadFromPrefs(prefs);
+        if (data == null) {
+            data = fresh;
+        } else {
+            data.popupThemeId = fresh.popupThemeId;
+            data.popupThemeTitle = fresh.popupThemeTitle;
+            data.popupThemeVersion = fresh.popupThemeVersion;
         }
     }
 
@@ -1016,6 +1056,9 @@ public class MainActivity extends Activity {
         divOpenPopupMode = findViewById(R.id.divOpenPopupMode);
         rowOpenPopupMode = findViewById(R.id.rowOpenPopupMode);
         tvOpenPopupModeVal = findViewById(R.id.tvOpenPopupModeVal);
+        divPopupTheme = findViewById(R.id.divPopupTheme);
+        rowPopupTheme = findViewById(R.id.rowPopupTheme);
+        tvPopupThemeVal = findViewById(R.id.tvPopupThemeVal);
         swSuppressNativePairing = findViewById(R.id.swSuppressNativePairing);
         ivRootIcon = findViewById(R.id.ivRootIcon);
         tvRootStatus = findViewById(R.id.tvRootStatus);
@@ -1030,6 +1073,9 @@ public class MainActivity extends Activity {
         bindSwitchRow(R.id.rowOpenCasePopup, swOpenCasePopup, v -> data.openCasePopup = v);
         CouiBottomSheet.trackTouchPoint(rowOpenPopupMode);
         rowOpenPopupMode.setOnClickListener(v -> showOpenPopupModeDialog(v));
+        if (rowPopupTheme != null) {
+            rowPopupTheme.setOnClickListener(v -> showPopupThemeSheet());
+        }
         bindSwitchRow(R.id.rowSuppressNativePairing, swSuppressNativePairing, v -> data.suppressNativePairing = v);
 
         findViewById(R.id.rowRootStatus).setOnClickListener(v -> refreshRootStatusAsync());
@@ -1750,6 +1796,199 @@ public class MainActivity extends Activity {
             persistImmediate();
         };
         CouiBottomSheet.showPopupMenu(this, anchor, pal, labels, cur, cb);
+    }
+
+    private void showPopupThemeSheet() {
+        reloadLocalConfigData();
+        CouiBottomSheet.Palette pal = CouiBottomSheet.Palette.fromModuleTheme(this);
+        CouiBottomSheet.SheetHandle sheet = CouiBottomSheet.create(this, pal);
+
+        String activeLabel = (data.popupThemeId != null && !data.popupThemeId.isEmpty())
+                ? (!data.popupThemeTitle.isEmpty() ? data.popupThemeTitle : data.popupThemeId)
+                : getString(R.string.pref_popup_theme_default);
+        String curLine = getString(R.string.popup_theme_cur_label, activeLabel);
+
+        if (livingFlowUi) {
+            CouiBottomSheet.addLivingFlowTopBar(
+                    this, sheet,
+                    getString(R.string.pref_popup_theme_title),
+                    getString(R.string.btn_close),
+                    getString(R.string.popup_theme_preview), 1, v -> {
+                        sheet.dialog.dismiss();
+                        triggerPreviewOpenCasePopup();
+                    });
+        } else {
+            CouiBottomSheet.addHeader(
+                    this, sheet.card, pal,
+                    getString(R.string.pref_popup_theme_title),
+                    getString(R.string.popup_theme_sheet_sub),
+                    curLine);
+        }
+
+        ScrollView scroll = CouiBottomSheet.createMaxHeightScrollView(
+                this, Math.round(getResources().getDisplayMetrics().heightPixels * 0.65f));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        if (livingFlowUi) {
+            TextView tvCur = new TextView(this);
+            tvCur.setText(curLine);
+            tvCur.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            tvCur.setTextColor(pal.accent);
+            tvCur.setPadding(dp(16), dp(2), dp(16), dp(10));
+            body.addView(tvCur);
+        }
+
+        // Source actions card (Melody gallery + local photo/video + clear)
+        LinearLayout srcCard = CouiBottomSheet.createSubcardGroup(this, pal);
+        addThemeActionRow(srcCard, pal,
+                getString(R.string.popup_theme_open_melody),
+                getString(R.string.popup_theme_open_melody_sub),
+                true, true, v -> {
+                    sheet.dialog.dismiss();
+                    openMelodyPopupThemeGallery();
+                });
+        addThemeActionRow(srcCard, pal,
+                getString(R.string.popup_theme_pick_local),
+                getString(R.string.popup_theme_pick_local_sub),
+                false, data.popupThemeId != null && !data.popupThemeId.isEmpty(), v -> {
+                    sheet.dialog.dismiss();
+                    launchLocalThemeMediaPicker();
+                });
+        if (data.popupThemeId != null && !data.popupThemeId.isEmpty()) {
+            addThemeActionRow(srcCard, pal,
+                    getString(R.string.popup_theme_clear),
+                    null,
+                    false, false, v -> {
+                        PopupThemeManager.clearTheme(this);
+                        reloadLocalConfigData();
+                        syncUiState();
+                        Toast.makeText(this, R.string.toast_popup_theme_cleared, Toast.LENGTH_SHORT).show();
+                        sheet.dialog.dismiss();
+                    });
+        }
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.bottomMargin = dp(12);
+        body.addView(srcCard, scLp);
+
+        // Sound option card
+        LinearLayout optCard = CouiBottomSheet.createSubcardGroup(this, pal);
+        final CouiBottomSheet.CheckBadgeView[] soundBadge = new CouiBottomSheet.CheckBadgeView[1];
+        soundBadge[0] = CouiBottomSheet.addCheckRow(
+                this, optCard, pal,
+                getString(R.string.popup_theme_sound_title),
+                getString(R.string.popup_theme_sound_sub),
+                data.popupThemeSound,
+                false, v -> {
+                    data.popupThemeSound = !data.popupThemeSound;
+                    soundBadge[0].setChecked(data.popupThemeSound);
+                    persistImmediate();
+                });
+        body.addView(optCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        scroll.addView(body, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        sheet.card.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (!livingFlowUi) {
+            CouiBottomSheet.addButtonRow(
+                    this, sheet.card, pal,
+                    getString(R.string.btn_close), 0, v -> sheet.dialog.dismiss(),
+                    getString(R.string.popup_theme_preview), 1, v -> {
+                        sheet.dialog.dismiss();
+                        triggerPreviewOpenCasePopup();
+                    });
+        }
+        sheet.dialog.show();
+    }
+
+    private void addThemeActionRow(
+            LinearLayout group,
+            CouiBottomSheet.Palette pal,
+            String title,
+            String subtitle,
+            boolean emphasizeAccent,
+            boolean addBottomDivider,
+            View.OnClickListener onClick
+    ) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setBackgroundResource(livingFlowUi ? R.drawable.bg_lf_list_item_press : R.drawable.bg_coui_item_ripple);
+        row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        row.setOnClickListener(v -> {
+            if (pal.livingFlow) {
+                ColorOsLivingFlowEngine.performHaptic(v, ColorOsLivingFlowEngine.HapticKind.TICK);
+            }
+            if (onClick != null) onClick.onClick(v);
+        });
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        tvTitle.setTextColor(emphasizeAccent ? pal.accent : pal.textPrimary);
+        row.addView(tvTitle);
+
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView tvSub = new TextView(this);
+            tvSub.setText(subtitle);
+            tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tvSub.setTextColor(pal.textSecondary);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(2);
+            row.addView(tvSub, slp);
+        }
+
+        group.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (addBottomDivider) {
+            CouiBottomSheet.addDivider(this, group, pal, 16);
+        }
+    }
+
+    private void openMelodyPopupThemeGallery() {
+        String mac = (headsetState != null && headsetState.mac != null && !headsetState.mac.trim().isEmpty())
+                ? headsetState.mac.trim() : "50:4E:59:00:00:01";
+        String model = resolvePreviewModelName(headsetState);
+        if (rootAvailable) {
+            ScopeRestarter.openMelodyPersonalDressAsRootAsync(mac, model, (ok, msg) -> {
+                if (!ok) {
+                    sendOpenMelodyThemeBroadcast(mac, model);
+                }
+            });
+        } else {
+            sendOpenMelodyThemeBroadcast(mac, model);
+        }
+    }
+
+    private void sendOpenMelodyThemeBroadcast(String mac, String model) {
+        try {
+            Intent i = new Intent(ConfigStore.ACTION_OPEN_MELODY_THEME);
+            i.setPackage("com.oplus.melody");
+            i.putExtra(ConfigStore.EXTRA_MAC, mac);
+            i.putExtra(ConfigStore.EXTRA_MODEL, model);
+            sendBroadcast(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, R.string.toast_popup_theme_open_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchLocalThemeMediaPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/mp4"});
+            startActivityForResult(intent, REQ_PICK_THEME_MEDIA);
+        } catch (Throwable t) {
+            Toast.makeText(this, R.string.toast_custom_art_failed, Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void showLanguageDialog(View anchor) {
@@ -2474,6 +2713,14 @@ public class MainActivity extends Activity {
             int modeVis = data.openCasePopup ? View.VISIBLE : View.GONE;
             divOpenPopupMode.setVisibility(modeVis);
             rowOpenPopupMode.setVisibility(modeVis);
+            if (divPopupTheme != null) divPopupTheme.setVisibility(modeVis);
+            if (rowPopupTheme != null) rowPopupTheme.setVisibility(modeVis);
+            if (tvPopupThemeVal != null) {
+                String activeThemeTitle = (data.popupThemeId != null && !data.popupThemeId.isEmpty())
+                        ? (!data.popupThemeTitle.isEmpty() ? data.popupThemeTitle : data.popupThemeId)
+                        : getString(R.string.pref_popup_theme_default);
+                tvPopupThemeVal.setText(activeThemeTitle);
+            }
             swSuppressNativePairing.setChecked(data.suppressNativePairing);
 
             if (tvAboutUiStyleVal != null) {
@@ -3140,6 +3387,7 @@ public class MainActivity extends Activity {
         sheet.card.addView(scroll, scrollLp);
 
         int[] verTitles = new int[]{
+                R.string.changelog_v105_title,
                 R.string.changelog_v104_title,
                 R.string.changelog_v103_title,
                 R.string.changelog_v102_title,
@@ -3147,6 +3395,7 @@ public class MainActivity extends Activity {
                 R.string.changelog_v100_title
         };
         int[] verBodies = new int[]{
+                R.string.changelog_v105_body,
                 R.string.changelog_v104_body,
                 R.string.changelog_v103_body,
                 R.string.changelog_v102_body,
@@ -3228,7 +3477,7 @@ public class MainActivity extends Activity {
             //noinspection deprecation
             return pi.versionCode;
         } catch (Throwable ignored) {
-            return 1004;
+            return 1005;
         }
     }
 
@@ -3240,12 +3489,12 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        return "1.0.4";
+        return "1.0.5";
     }
 
     static String formatVerLabel(String ver) {
         if (ver == null || ver.trim().isEmpty()) {
-            return "v1.0.4";
+            return "v1.0.5";
         }
         String t = ver.trim();
         if (t.startsWith("v") || t.startsWith("V")) {

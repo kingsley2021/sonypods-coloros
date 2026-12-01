@@ -1,5 +1,6 @@
 package io.github.nicochanyo.sonypods;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Application;
 import android.bluetooth.BluetoothAdapter;
@@ -8,21 +9,44 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
+import android.graphics.PorterDuff;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.graphics.SurfaceTexture;
+import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.PathInterpolator;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -34,6 +58,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Native ColorOS 16/17 integration hook inside {@code com.heytap.mydevices}.
@@ -58,6 +84,7 @@ public final class ColorOsMyDevicesHook {
 
     private static final ThreadLocal<SonyCtx> TLS_SONY = new ThreadLocal<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ConcurrentHashMap<String, Boolean> BG_DARK_CACHE = new ConcurrentHashMap<>();
     private static final long POPUP_LAUNCH_CACHE_TTL_MS = 30_000L;
 
     private static volatile Context sAppContext;
@@ -78,6 +105,8 @@ public final class ColorOsMyDevicesHook {
     private static final Map<Object, BroadcastReceiver> POPUP_RECEIVERS =
             Collections.synchronizedMap(new IdentityHashMap<>());
     private static final Map<ImageView, String> LAST_APPLIED_ART_TAG = new WeakHashMap<>();
+    private static final Map<Object, PopupThemeHandle> POPUP_THEME_HANDLES =
+            Collections.synchronizedMap(new IdentityHashMap<>());
 
     private ColorOsMyDevicesHook() {
     }
@@ -949,10 +978,15 @@ public final class ColorOsMyDevicesHook {
         IntentFilter filter = new IntentFilter();
         filter.addAction(ConfigStore.ACTION_SHOW_OPEN_POPUP);
         filter.addAction(ConfigStore.ACTION_STATE_CHANGED);
+        filter.addAction(ConfigStore.ACTION_POPUP_THEME_UPDATED);
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 if (intent == null || intent.getAction() == null) {
+                    return;
+                }
+                if (ConfigStore.ACTION_POPUP_THEME_UPDATED.equals(intent.getAction())) {
+                    PopupThemeManager.checkAndSyncFromProviderAsync(context, true, null);
                     return;
                 }
                 if (ConfigStore.ACTION_STATE_CHANGED.equals(intent.getAction())) {
@@ -1101,7 +1135,7 @@ public final class ColorOsMyDevicesHook {
             XposedCompat.hookAllMethods(vmCls, "getDeviceName", new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(XposedCompat.MethodHookParam param) {
-                    if (!isPanelEnabled()) return;
+                    if (!isOpenPopupHookEnabled()) return;
                     BluetoothDevice dev = getPopupBluetoothDevice(param.thisObject);
                     String devMac = safeAddress(dev);
                     String recentModel = lookupRecentLaunchedModel(devMac);
@@ -1123,7 +1157,7 @@ public final class ColorOsMyDevicesHook {
             XposedCompat.hookAllMethods(vmCls, "startGetDeviceInfo", new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
-                    if (!isPanelEnabled()) return;
+                    if (!isOpenPopupHookEnabled()) return;
                     BluetoothDevice dev = getPopupBluetoothDevice(param.thisObject);
                     String devMac = safeAddress(dev);
                     if (!devMac.isEmpty() && sLastLaunchedPopupMs != 0L
@@ -1142,7 +1176,7 @@ public final class ColorOsMyDevicesHook {
             XposedCompat.XC_MethodHook artworkHook = new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
-                    if (!isPanelEnabled() || !isArtworkEnabled()) {
+                    if (!isOpenPopupHookEnabled() || !isArtworkEnabled()) {
                         return;
                     }
                     SonyCtx sony = resolvePopupSonyCtx(param.thisObject);
@@ -1162,7 +1196,7 @@ public final class ColorOsMyDevicesHook {
             XposedCompat.hookAllMethods(contentCls, "t0", new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(XposedCompat.MethodHookParam param) {
-                    if (!isPanelEnabled()) return;
+                    if (!isOpenPopupHookEnabled()) return;
                     SonyCtx sony = resolvePopupSonyCtx(param.thisObject);
                     if (sony == null) return;
                     Intent actIntent = resolvePopupActivityIntent(param.thisObject);
@@ -1176,6 +1210,7 @@ public final class ColorOsMyDevicesHook {
                         return;
                     }
                     if (SonyDeviceDetector.isOverEarModel(sony.model)) {
+                        reapplyPopupContrastIfThemed(param.thisObject);
                         return;
                     }
                     int[] bat = (param.args != null && param.args.length > 0 && param.args[0] instanceof int[])
@@ -1184,13 +1219,41 @@ public final class ColorOsMyDevicesHook {
                 }
             });
 
-            XposedCompat.hookAllMethods(contentCls, "Q", new XposedCompat.XC_MethodHook() {
+            XposedCompat.XC_MethodHook popupBindHook = new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(XposedCompat.MethodHookParam param) {
-                    if (!isPanelEnabled()) return;
+                    if (!isOpenPopupHookEnabled()) return;
                     SonyCtx sony = resolvePopupSonyCtx(param.thisObject);
                     if (sony == null) return;
                     configurePopupState(param.thisObject, sony);
+                    applyPopupThemeToFragment(param.thisObject, sony);
+                }
+            };
+            XposedCompat.hookAllMethods(contentCls, "Q", popupBindHook);
+            XposedCompat.hookAllMethods(contentCls, "N", popupBindHook);
+
+            XposedCompat.hookAllMethods(contentCls, "j0", new XposedCompat.XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                    if (!isOpenPopupHookEnabled() || param.args == null || param.args.length == 0
+                            || !(param.args[0] instanceof Long)) {
+                        return;
+                    }
+                    long requested = (Long) param.args[0];
+                    if (requested <= 0L) return;
+                    SonyCtx sony = resolvePopupSonyCtx(param.thisObject);
+                    if (sony == null) return;
+                    Context ctx = resolveFragmentContext(param.thisObject);
+                    PopupThemeManager.PopupThemeMeta meta = ctx != null
+                            ? PopupThemeManager.readMyDevicesCachedTheme(ctx, 0L) : null;
+                    if (meta == null || meta.themeId == null || meta.themeId.isEmpty()
+                            || !hasActiveVideoBackdrop(ctx, meta)) {
+                        return;
+                    }
+                    long minDismiss = computeVideoPopupDismissMs(meta);
+                    if (requested < minDismiss) {
+                        param.args[0] = minDismiss;
+                    }
                 }
             });
 
@@ -1198,6 +1261,7 @@ public final class ColorOsMyDevicesHook {
                 @Override
                 protected void afterHookedMethod(XposedCompat.MethodHookParam param) {
                     unregisterPopupReceiver(param.thisObject);
+                    releasePopupThemeHandle(param.thisObject);
                 }
             });
         }
@@ -1574,6 +1638,7 @@ public final class ColorOsMyDevicesHook {
                 textView.setText(labels[i] + val + "%");
             }
         }
+        reapplyPopupContrastIfThemed(fragment);
     }
 
     private static boolean matchesTargetHeadset(
@@ -2150,6 +2215,22 @@ public final class ColorOsMyDevicesHook {
         Context ctx = resolveFragmentContext(fragment);
         if (ctx == null) return false;
 
+        boolean suppressSonyHero = shouldHideSonyArtworkForTheme(ctx, fragment);
+        if (suppressSonyHero) {
+            try {
+                Class<?> cls = fragment.getClass();
+                setFieldViewVisibility(cls, fragment, "A", View.INVISIBLE);
+                setFieldViewVisibility(cls, fragment, "e", View.GONE);
+                setFieldViewVisibility(cls, fragment, "f", View.GONE);
+                setFieldViewVisibility(cls, fragment, "g", View.GONE);
+                setFieldViewVisibility(cls, fragment, "h", View.INVISIBLE);
+                setFieldViewVisibility(cls, fragment, "B", View.INVISIBLE);
+            } catch (Throwable ignored) {
+            }
+            applyPopupThemeToFragment(fragment, sony);
+            return true;
+        }
+
         final String customUri = sCfg != null ? sCfg.customArtworkUri : "";
         Runnable onCached = () -> {
             try {
@@ -2181,34 +2262,1053 @@ public final class ColorOsMyDevicesHook {
             if (ivObj instanceof ImageView) {
                 ImageView iv = (ImageView) ivObj;
                 String artTag = sony.model + "|" + sony.colorCode + "|" + System.identityHashCode(bmp);
-                if (artTag.equals(LAST_APPLIED_ART_TAG.get(iv)) && iv.getVisibility() == View.VISIBLE) {
-                    return true;
-                }
-                float density = ctx.getResources().getDisplayMetrics().density;
-                ViewGroup.LayoutParams rawLp = iv.getLayoutParams();
-                if (rawLp instanceof ViewGroup.MarginLayoutParams) {
-                    ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
-                    if (!overEar) {
-                        lp.width = Math.round(210f * density);
-                        lp.height = Math.round(155f * density);
-                        lp.topMargin = Math.round(20f * density);
-                    } else {
-                        lp.width = Math.round(220f * density);
-                        lp.height = Math.round(175f * density);
+                if (!artTag.equals(LAST_APPLIED_ART_TAG.get(iv)) || iv.getVisibility() != View.VISIBLE) {
+                    float density = ctx.getResources().getDisplayMetrics().density;
+                    ViewGroup.LayoutParams rawLp = iv.getLayoutParams();
+                    if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+                        if (!overEar) {
+                            lp.width = Math.round(210f * density);
+                            lp.height = Math.round(155f * density);
+                            lp.topMargin = Math.round(20f * density);
+                        } else {
+                            lp.width = Math.round(220f * density);
+                            lp.height = Math.round(175f * density);
+                        }
+                        iv.setLayoutParams(lp);
                     }
-                    iv.setLayoutParams(lp);
+                    iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    iv.setVisibility(View.VISIBLE);
+                    iv.setImageBitmap(bmp);
+                    LAST_APPLIED_ART_TAG.put(iv, artTag);
+                    iv.requestLayout();
                 }
-                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iv.setVisibility(View.VISIBLE);
-                iv.setImageBitmap(bmp);
-                LAST_APPLIED_ART_TAG.put(iv, artTag);
-                iv.requestLayout();
+                applyPopupThemeToFragment(fragment, sony);
                 return true;
             }
         } catch (Throwable t) {
             XposedCompat.debug("applySonyPopupArtwork failed: " + t.getMessage());
         }
         return false;
+    }
+
+    private static final class PopupThemeHandle {
+        ViewGroup themeLayer;
+        View bottomScrimView;
+        Runnable contrastTransitionTask;
+        ValueAnimator contrastAnimator;
+        final List<Object> mediaViews = new ArrayList<>();
+        final List<AnimatedImageDrawable> animDrawables = new ArrayList<>();
+        MediaPlayer soundPlayer;
+        String appliedKey = "";
+        boolean soundPlayed;
+        boolean lastInfoDark;
+        int lastExplicitTitleColor;
+        int lastExplicitBatteryTextColor;
+        int lastExplicitBatteryFgColor;
+
+        void releaseMedia() {
+            Runnable pendingTask = contrastTransitionTask;
+            contrastTransitionTask = null;
+            if (pendingTask != null) {
+                MAIN_HANDLER.removeCallbacks(pendingTask);
+            }
+            ValueAnimator anim = contrastAnimator;
+            contrastAnimator = null;
+            if (anim != null) {
+                try {
+                    anim.cancel();
+                } catch (Throwable ignored) {
+                }
+            }
+            bottomScrimView = null;
+            for (Object pv : mediaViews) {
+                if (pv == null) continue;
+                if (pv instanceof ThemeLoopVideoView) {
+                    ((ThemeLoopVideoView) pv).release();
+                    continue;
+                }
+                try {
+                    pv.getClass().getMethod("pause").invoke(pv);
+                } catch (Throwable ignored) {
+                }
+                for (String relMethod : new String[]{"release", "cancelAnimation", "stop"}) {
+                    try {
+                        pv.getClass().getMethod(relMethod).invoke(pv);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    pv.getClass().getMethod("releaseMediaPlayer", int.class).invoke(pv, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+            mediaViews.clear();
+            for (AnimatedImageDrawable d : animDrawables) {
+                if (d != null && Build.VERSION.SDK_INT >= 28) {
+                    try {
+                        d.stop();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            animDrawables.clear();
+            MediaPlayer mp = soundPlayer;
+            soundPlayer = null;
+            if (mp != null) {
+                try {
+                    mp.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    mp.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        void clearAll() {
+            releaseMedia();
+            if (themeLayer != null) {
+                themeLayer.removeAllViews();
+                themeLayer.setVisibility(View.GONE);
+            }
+            appliedKey = "";
+        }
+    }
+
+    private static final class ThemeLoopVideoView extends TextureView implements TextureView.SurfaceTextureListener {
+        private final File videoFile;
+        private final boolean centerCrop;
+        private final boolean fullLoop;
+        private final int startMs;
+        private final int endMs;
+        private final int loopMs;
+        private final Handler mainHandler = new Handler(Looper.getMainLooper());
+        private Runnable segmentEndTask;
+        private MediaPlayer mp;
+        private Surface surface;
+        private int videoW;
+        private int videoH;
+        private boolean released;
+
+        ThemeLoopVideoView(Context ctx, File videoFile, boolean centerCrop, boolean looping) {
+            this(ctx, videoFile, centerCrop, looping, 0, -1, -1);
+        }
+
+        ThemeLoopVideoView(
+                Context ctx,
+                File videoFile,
+                boolean centerCrop,
+                boolean fullLoop,
+                int startMs,
+                int endMs,
+                int loopMs
+        ) {
+            super(ctx);
+            this.videoFile = videoFile;
+            this.centerCrop = centerCrop;
+            this.fullLoop = fullLoop;
+            this.startMs = Math.max(0, startMs);
+            this.endMs = endMs;
+            this.loopMs = loopMs;
+            setOpaque(false);
+            setSurfaceTextureListener(this);
+        }
+
+        @Override
+        public void onSurfaceTextureAvailable(SurfaceTexture st, int width, int height) {
+            if (released || videoFile == null || !videoFile.isFile()) return;
+            try {
+                surface = new Surface(st);
+                MediaPlayer player = new MediaPlayer();
+                mp = player;
+                player.setDataSource(videoFile.getAbsolutePath());
+                player.setSurface(surface);
+                player.setLooping(false);
+                player.setVolume(0f, 0f);
+                player.setOnVideoSizeChangedListener((p, vw, vh) -> {
+                    videoW = vw;
+                    videoH = vh;
+                    applyTransform(getWidth(), getHeight());
+                });
+                player.setOnPreparedListener(p -> {
+                    if (released || mp != p) return;
+                    applyTransform(getWidth(), getHeight());
+                    startOfficialPlayback(p);
+                });
+                player.prepareAsync();
+            } catch (Throwable t) {
+                XposedCompat.debug("ThemeLoopVideoView start failed: " + t.getMessage());
+            }
+        }
+
+        private void startOfficialPlayback(MediaPlayer p) {
+            int dur = 0;
+            try {
+                dur = p.getDuration();
+            } catch (Throwable ignored) {
+            }
+            int effStart = (startMs > 0 && (dur <= 0 || startMs < dur - 120)) ? startMs : 0;
+            int effLoop = (loopMs >= 0 && (dur <= 0 || loopMs < dur - 120)) ? loopMs : -1;
+            int restingEnd = (dur > 160) ? (dur - 80) : dur;
+            int effEnd = (endMs > effStart && (dur <= 0 || endMs < restingEnd)) ? endMs : restingEnd;
+
+            if (effLoop >= 0) {
+                p.setLooping(false);
+                p.setOnCompletionListener(mp1 -> {
+                    if (released || mp != mp1) return;
+                    cancelSegmentTask();
+                    seekExact(mp1, effLoop, () -> {
+                        if (released || mp != mp1) return;
+                        try {
+                            if (!mp1.isPlaying()) mp1.start();
+                        } catch (Throwable ignored) {
+                        }
+                        scheduleLoopSegment(mp1, effLoop, effEnd, effLoop);
+                    });
+                });
+                if (effStart > 0) {
+                    seekExact(p, effStart, () -> {
+                        if (released || mp != p) return;
+                        try {
+                            p.start();
+                        } catch (Throwable ignored) {
+                        }
+                        scheduleLoopSegment(p, effStart, effEnd, effLoop);
+                    });
+                } else {
+                    try {
+                        p.start();
+                    } catch (Throwable ignored) {
+                    }
+                    scheduleLoopSegment(p, effStart, effEnd, effLoop);
+                }
+                return;
+            }
+
+            if (fullLoop) {
+                p.setLooping(true);
+                if (effStart > 0) {
+                    seekExact(p, effStart, () -> {
+                        if (released || mp != p) return;
+                        try {
+                            p.start();
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                } else {
+                    try {
+                        p.start();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return;
+            }
+
+            // Official one-shot theme playback (e.g. 1016, 1012, 1013, 1014):
+            // play cleanly to effEnd and hold paused on its resting frame.
+            p.setLooping(false);
+            p.setOnCompletionListener(mp1 -> {
+                if (released || mp != mp1) return;
+                cancelSegmentTask();
+            });
+            Runnable pauseAtRestingFrame = () -> {
+                if (released || mp != p) return;
+                try {
+                    if (p.isPlaying()) {
+                        p.pause();
+                    }
+                } catch (Throwable ignored) {
+                }
+            };
+            if (effStart > 0) {
+                seekExact(p, effStart, () -> {
+                    if (released || mp != p) return;
+                    try {
+                        p.start();
+                    } catch (Throwable ignored) {
+                    }
+                    if (effEnd > effStart) {
+                        scheduleOneShotHold(pauseAtRestingFrame, effEnd - effStart);
+                    }
+                });
+            } else {
+                try {
+                    p.start();
+                } catch (Throwable ignored) {
+                }
+                if (effEnd > effStart) {
+                    scheduleOneShotHold(pauseAtRestingFrame, effEnd - effStart);
+                }
+            }
+        }
+
+        private void scheduleLoopSegment(MediaPlayer p, int fromMs, int toMs, int loopTargetMs) {
+            cancelSegmentTask();
+            if (toMs <= fromMs) return;
+            segmentEndTask = () -> {
+                if (released || mp != p) return;
+                seekExact(p, loopTargetMs, () -> {
+                    if (released || mp != p) return;
+                    try {
+                        if (!p.isPlaying()) {
+                            p.start();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    scheduleLoopSegment(p, loopTargetMs, toMs, loopTargetMs);
+                });
+            };
+            mainHandler.postDelayed(segmentEndTask, Math.max(150L, (long) toMs - fromMs));
+        }
+
+        private void scheduleOneShotHold(Runnable holdTask, int delayMs) {
+            cancelSegmentTask();
+            segmentEndTask = holdTask;
+            mainHandler.postDelayed(segmentEndTask, Math.max(100L, delayMs));
+        }
+
+        private void cancelSegmentTask() {
+            Runnable prev = segmentEndTask;
+            if (prev != null) {
+                mainHandler.removeCallbacks(prev);
+                segmentEndTask = null;
+            }
+        }
+
+        private void seekExact(MediaPlayer p, int ms, Runnable afterSeek) {
+            final int targetMs = Math.max(0, ms);
+            final AtomicBoolean fired = new AtomicBoolean(false);
+            final Runnable fire = () -> {
+                if (fired.compareAndSet(false, true) && !released && mp == p) {
+                    try {
+                        afterSeek.run();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            try {
+                p.setOnSeekCompleteListener(mp1 -> fire.run());
+                if (Build.VERSION.SDK_INT >= 26) {
+                    p.seekTo(targetMs, MediaPlayer.SEEK_CLOSEST);
+                } else {
+                    p.seekTo(targetMs);
+                }
+                mainHandler.postDelayed(fire, 300L);
+            } catch (Throwable t) {
+                fire.run();
+            }
+        }
+
+        @Override
+        public void onSurfaceTextureSizeChanged(SurfaceTexture st, int width, int height) {
+            applyTransform(width, height);
+        }
+
+        @Override
+        public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+            release();
+            return true;
+        }
+
+        @Override
+        public void onSurfaceTextureUpdated(SurfaceTexture st) {
+        }
+
+        private void applyTransform(int viewW, int viewH) {
+            if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return;
+            float sx = (float) viewW / (float) videoW;
+            float sy = (float) viewH / (float) videoH;
+            float scale = centerCrop ? Math.max(sx, sy) : Math.min(sx, sy);
+            float scaledX = (videoW * scale) / (float) viewW;
+            float scaledY = (videoH * scale) / (float) viewH;
+            Matrix m = new Matrix();
+            m.setScale(scaledX, scaledY, viewW * 0.5f, viewH * 0.5f);
+            setTransform(m);
+        }
+
+        void release() {
+            released = true;
+            mainHandler.removeCallbacksAndMessages(null);
+            segmentEndTask = null;
+            MediaPlayer p = mp;
+            mp = null;
+            if (p != null) {
+                try {
+                    p.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    p.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            Surface s = surface;
+            surface = null;
+            if (s != null) {
+                try {
+                    s.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static PopupThemeManager.PopupThemeMeta resolveReadyThemeMeta(Context ctx, Object fragment, SonyCtx sony) {
+        PopupThemeManager.checkAndSyncFromProviderAsync(ctx, false, () -> {
+            MAIN_HANDLER.post(() -> {
+                if (isFragmentAlive(fragment)) {
+                    applySonyPopupArtwork(fragment, sony);
+                }
+            });
+        });
+        PopupThemeManager.PopupThemeMeta meta = PopupThemeManager.readMyDevicesCachedTheme(ctx, 0L);
+        return (meta != null && meta.themeId != null && !meta.themeId.isEmpty()) ? meta : null;
+    }
+
+    private static boolean shouldHideSonyArtworkForTheme(Context ctx, Object fragment) {
+        return false;
+    }
+
+    private static void releasePopupThemeHandle(Object fragment) {
+        if (fragment == null) return;
+        PopupThemeHandle handle = POPUP_THEME_HANDLES.remove(fragment);
+        if (handle != null) {
+            handle.clearAll();
+        }
+        resetPopupContrast(fragment);
+    }
+
+    private static boolean isNightMode(Context ctx) {
+        if (ctx == null) return false;
+        int mask = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return mask == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private static boolean hasActiveVideoBackdrop(Context ctx, PopupThemeManager.PopupThemeMeta meta) {
+        if (ctx == null || meta == null) return false;
+        boolean night = isNightMode(ctx);
+        String bgExt = (night && !meta.darkBgFile.isEmpty()) ? meta.darkBgExt : meta.lightBgExt;
+        return "mp4".equalsIgnoreCase(bgExt);
+    }
+
+    private static long computeVideoPopupDismissMs(PopupThemeManager.PopupThemeMeta meta) {
+        if (meta != null && meta.closeDelayMs > 0) {
+            return Math.max(3000L, Math.min(12000L, (long) meta.closeDelayMs));
+        }
+        return 6000L;
+    }
+
+    private static void applyPopupThemeToFragment(Object fragment, SonyCtx sony) {
+        Context ctx = resolveFragmentContext(fragment);
+        if (ctx == null) return;
+
+        PopupThemeManager.PopupThemeMeta meta = resolveReadyThemeMeta(ctx, fragment, sony);
+        if (meta == null) {
+            PopupThemeHandle existing = POPUP_THEME_HANDLES.get(fragment);
+            if (existing != null) existing.clearAll();
+            resetPopupContrast(fragment);
+            return;
+        }
+
+        ViewGroup cardRoot = resolvePopupCardRoot(fragment);
+        if (cardRoot == null) return;
+
+        boolean night = isNightMode(ctx);
+        String renderKey = meta.themeId + "|" + meta.versionTs + "|" + (night ? "dark" : "light")
+                + "|" + (meta.bgLoop ? "loop" : "once")
+                + "|" + meta.videoStartMs + "|" + meta.videoEndMs + "|" + meta.videoLoopMs;
+        PopupThemeHandle handle = POPUP_THEME_HANDLES.get(fragment);
+        if (handle == null) {
+            handle = new PopupThemeHandle();
+            POPUP_THEME_HANDLES.put(fragment, handle);
+        }
+        if (renderKey.equals(handle.appliedKey)
+                && handle.themeLayer != null
+                && handle.themeLayer.getParent() == cardRoot
+                && handle.themeLayer.getVisibility() == View.VISIBLE) {
+            applyPopupContrastForTheme(fragment, ctx,
+                    handle.lastInfoDark,
+                    handle.lastExplicitTitleColor,
+                    handle.lastExplicitBatteryTextColor,
+                    handle.lastExplicitBatteryFgColor);
+            return;
+        }
+
+        handle.releaseMedia();
+        FrameLayout themeLayer = ensureThemeLayerView(cardRoot, handle);
+        themeLayer.removeAllViews();
+        themeLayer.setVisibility(View.VISIBLE);
+        cardRoot.setClipToOutline(true);
+
+        String bgName = (night && !meta.darkBgFile.isEmpty()) ? meta.darkBgFile : meta.lightBgFile;
+        String bgExt = (night && !meta.darkBgFile.isEmpty()) ? meta.darkBgExt : meta.lightBgExt;
+        String animName = (night && !meta.darkAnimFile.isEmpty()) ? meta.darkAnimFile : meta.lightAnimFile;
+        String animExt = (night && !meta.darkAnimFile.isEmpty()) ? meta.darkAnimExt : meta.lightAnimExt;
+        File bgFile = PopupThemeManager.getMyDevicesCachedSlotFile(ctx, bgName);
+        File animFile = PopupThemeManager.getMyDevicesCachedSlotFile(ctx, animName);
+
+        String bgHex = (night && !meta.bgColorDark.isEmpty()) ? meta.bgColorDark : meta.bgColorLight;
+        int parsedBgColor = parseColorSafe(bgHex);
+        if (parsedBgColor != 0) {
+            themeLayer.setBackgroundColor(parsedBgColor);
+        } else {
+            themeLayer.setBackground(null);
+        }
+
+        // Layer 0: Theme background (pure backdrop matching official start/end/loop timing)
+        boolean isVideoBackdrop = bgFile != null && "mp4".equalsIgnoreCase(bgExt);
+        if (bgFile != null) {
+            if (isVideoBackdrop) {
+                ThemeLoopVideoView bgVid = new ThemeLoopVideoView(
+                        ctx, bgFile, true, meta.bgLoop,
+                        meta.videoStartMs, meta.videoEndMs, meta.videoLoopMs);
+                handle.mediaViews.add(bgVid);
+                themeLayer.addView(bgVid, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            } else {
+                ImageView bgIv = buildThemeImageView(
+                        ctx, bgFile, meta.blurRadius, ImageView.ScaleType.CENTER_CROP, handle);
+                themeLayer.addView(bgIv, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        }
+
+        if (isVideoBackdrop) {
+            Intent actIntent = resolvePopupActivityIntent(fragment);
+            BluetoothDevice dev = resolvePopupBluetoothDevice(fragment);
+            String mac = safeAddress(dev);
+            ConfigStore.HeadsetState st = ConfigStore.readGlobalState(ctx);
+            boolean isConnectedPopup = st.connected && !mac.isEmpty() && mac.equalsIgnoreCase(st.mac);
+            if (actIntent != null && actIntent.hasExtra("sonypods_is_connected")) {
+                isConnectedPopup = actIntent.getBooleanExtra("sonypods_is_connected", isConnectedPopup);
+            }
+            if (isConnectedPopup) {
+                schedulePopupDismiss(fragment, computeVideoPopupDismissMs(meta));
+            }
+        }
+
+        boolean introIsDark = resolveThemeInfoIsDark(meta, night, bgFile, parsedBgColor, true);
+        boolean endIsDark = resolveThemeInfoIsDark(meta, night, bgFile, parsedBgColor, false);
+        String titleHex = (night && !meta.textColorDark.isEmpty()) ? meta.textColorDark : meta.textColorLight;
+        String batTextHex = (night && !meta.batteryTextColorDark.isEmpty()) ? meta.batteryTextColorDark : meta.batteryTextColorLight;
+        String batFgHex = (night && !meta.batteryFgColorDark.isEmpty()) ? meta.batteryFgColorDark : meta.batteryFgColorLight;
+        final int parsedTitleColor = parseColorSafe(titleHex);
+        final int parsedBatTextColor = parseColorSafe(batTextHex);
+        final int parsedBatFgColor = parseColorSafe(batFgHex);
+        handle.lastInfoDark = introIsDark;
+        handle.lastExplicitTitleColor = parsedTitleColor;
+        handle.lastExplicitBatteryTextColor = parsedBatTextColor;
+        handle.lastExplicitBatteryFgColor = parsedBatFgColor;
+
+        // Layer 1: Official maskColor (when present in dark mode / uiMode==2) or subtle bottom info scrim on dark backdrops
+        boolean hasLottieFg = animFile != null && "json".equalsIgnoreCase(animExt);
+        int parsedMaskColor = parseColorSafe(meta.maskColor);
+        if (parsedMaskColor != 0 && (meta.componentUiMode == 2 || (meta.componentUiMode == 0 && night))) {
+            View maskView = new View(ctx);
+            maskView.setBackgroundColor(parsedMaskColor);
+            themeLayer.addView(maskView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else if ((bgFile != null || parsedBgColor != 0 || hasLottieFg) && (introIsDark || endIsDark)) {
+            float density = ctx.getResources().getDisplayMetrics().density;
+            View botScrim = new View(ctx);
+            botScrim.setBackground(new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x00000000, 0x52000000}));
+            botScrim.setAlpha(introIsDark ? 1f : 0f);
+            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(140f * density));
+            bLp.gravity = Gravity.BOTTOM;
+            themeLayer.addView(botScrim, bLp);
+            handle.bottomScrimView = botScrim;
+        }
+
+        // Layer 2: Only allow custom Lottie (.json) overlays, never hardware-specific OPPO renders
+        if (hasLottieFg) {
+            View lottieView = createPopupThemeLottieView(fragment, ctx, animFile, renderKey);
+            if (lottieView != null) {
+                handle.mediaViews.add(lottieView);
+                FrameLayout.LayoutParams lLp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                lLp.gravity = Gravity.CENTER;
+                themeLayer.addView(lottieView, lLp);
+            }
+        }
+
+        applyPopupContrastForTheme(fragment, ctx,
+                introIsDark,
+                parsedTitleColor, parsedBatTextColor, parsedBatFgColor);
+
+        if (isVideoBackdrop && introIsDark != endIsDark) {
+            final PopupThemeHandle targetHandle = handle;
+            final String expectedKey = renderKey;
+            final boolean targetFromDark = introIsDark;
+            final boolean targetEndDark = endIsDark;
+            long transitionMs = (meta.infoFadeInDelayMs > 0) ? ((long) meta.infoFadeInDelayMs + 200L) : 3650L;
+            Runnable task = () -> {
+                if (!isFragmentAlive(fragment) || !expectedKey.equals(targetHandle.appliedKey)) {
+                    return;
+                }
+                Context c = resolveFragmentContext(fragment);
+                if (c != null) {
+                    animatePopupContrastTransition(
+                            fragment, c, targetHandle,
+                            targetFromDark, targetEndDark,
+                            parsedTitleColor, parsedBatTextColor, parsedBatFgColor,
+                            800L);
+                }
+            };
+            handle.contrastTransitionTask = task;
+            MAIN_HANDLER.postDelayed(task, transitionMs);
+        }
+
+        PopupThemeManager.CallerThemePrefs cp = PopupThemeManager.readMyDevicesCallerPrefs(ctx);
+        if (cp.sound && !handle.soundPlayed && !meta.toneFile.isEmpty()) {
+            File toneFile = PopupThemeManager.getMyDevicesCachedSlotFile(ctx, meta.toneFile);
+            if (toneFile != null) {
+                handle.soundPlayed = true;
+                playOpenToneAsync(ctx, handle, toneFile);
+            }
+        }
+        handle.appliedKey = renderKey;
+    }
+
+    private static boolean resolveThemeInfoIsDark(
+            PopupThemeManager.PopupThemeMeta meta, boolean night, File bgFile, int parsedBgColor, boolean introPhase) {
+        if (meta.componentUiMode == 2) {
+            return true;
+        }
+        if (meta.componentUiMode == 1) {
+            return false;
+        }
+        int persisted = introPhase
+                ? ((night && !meta.darkBgFile.isEmpty()) ? meta.darkIntroDark : meta.lightIntroDark)
+                : ((night && !meta.darkBgFile.isEmpty()) ? meta.darkBgDark : meta.lightBgDark);
+        if (persisted >= 0) {
+            return persisted == 1;
+        }
+        if (bgFile != null && bgFile.isFile()) {
+            String cacheKey = bgFile.getAbsolutePath() + "|" + meta.versionTs + "|" + (introPhase ? "intro" : "end");
+            Boolean cached = BG_DARK_CACHE.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+            int detected = PopupThemeManager.detectFileInfoZoneIsDark(bgFile, introPhase);
+            if (detected >= 0) {
+                boolean isDark = (detected == 1);
+                BG_DARK_CACHE.put(cacheKey, isDark);
+                return isDark;
+            }
+        }
+        if (parsedBgColor != 0) {
+            double lum = 0.299 * Color.red(parsedBgColor)
+                    + 0.587 * Color.green(parsedBgColor)
+                    + 0.114 * Color.blue(parsedBgColor);
+            return lum < 140.0;
+        }
+        return night;
+    }
+
+    private static void reapplyPopupContrastIfThemed(Object fragment) {
+        if (fragment == null) return;
+        PopupThemeHandle handle = POPUP_THEME_HANDLES.get(fragment);
+        if (handle == null || handle.appliedKey.isEmpty()) return;
+        if (handle.contrastAnimator != null && handle.contrastAnimator.isRunning()) {
+            return;
+        }
+        Context ctx = resolveFragmentContext(fragment);
+        if (ctx == null) return;
+        applyPopupContrastForTheme(fragment, ctx,
+                handle.lastInfoDark,
+                handle.lastExplicitTitleColor,
+                handle.lastExplicitBatteryTextColor,
+                handle.lastExplicitBatteryFgColor);
+    }
+
+    private static void animatePopupContrastTransition(
+            Object fragment,
+            Context ctx,
+            PopupThemeHandle handle,
+            boolean fromDark,
+            boolean toDark,
+            int explicitTitleColor,
+            int explicitBatTextColor,
+            int explicitBatFgColor,
+            long durationMs
+    ) {
+        if (fragment == null || ctx == null || handle == null) return;
+        if (handle.contrastAnimator != null) {
+            try {
+                handle.contrastAnimator.cancel();
+            } catch (Throwable ignored) {
+            }
+            handle.contrastAnimator = null;
+        }
+        final int startTitle = explicitTitleColor != 0 ? explicitTitleColor : (fromDark ? 0xFFFFFFFF : 0xFF1A1A1A);
+        final int endTitle = explicitTitleColor != 0 ? explicitTitleColor : (toDark ? 0xFFFFFFFF : 0xFF1A1A1A);
+        final int startBat = explicitBatTextColor != 0 ? explicitBatTextColor : (fromDark ? 0xF2FFFFFF : 0xFF1A1A1A);
+        final int endBat = explicitBatTextColor != 0 ? explicitBatTextColor : (toDark ? 0xF2FFFFFF : 0xFF1A1A1A);
+        final int startFill = explicitBatFgColor != 0 ? explicitBatFgColor : startBat;
+        final int endFill = explicitBatFgColor != 0 ? explicitBatFgColor : endBat;
+        final int startRed = fromDark ? 0xFFFF453A : 0xFFE53935;
+        final int endRed = toDark ? 0xFFFF453A : 0xFFE53935;
+        final float startScrimAlpha = fromDark ? 1f : 0f;
+        final float endScrimAlpha = toDark ? 1f : 0f;
+
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(Math.max(150L, durationMs));
+        anim.setInterpolator(new PathInterpolator(0.4f, 0f, 0.2f, 1f));
+        anim.addUpdateListener(a -> {
+            if (!isFragmentAlive(fragment)) {
+                a.cancel();
+                return;
+            }
+            float f = (Float) a.getAnimatedValue();
+            int curTitle = lerpArgb(startTitle, endTitle, f);
+            int curBat = lerpArgb(startBat, endBat, f);
+            int curFill = lerpArgb(startFill, endFill, f);
+            int curRed = lerpArgb(startRed, endRed, f);
+            float darkWeight = fromDark ? (1f - f) : f;
+            applyPopupContrastColors(fragment, curTitle, curBat, curFill, curRed, darkWeight);
+            if (handle.bottomScrimView != null) {
+                handle.bottomScrimView.setAlpha(startScrimAlpha + (endScrimAlpha - startScrimAlpha) * f);
+            }
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(android.animation.Animator animation) {
+                handle.lastInfoDark = toDark;
+                if (handle.contrastAnimator == animation) {
+                    handle.contrastAnimator = null;
+                }
+            }
+        });
+        handle.contrastAnimator = anim;
+        anim.start();
+    }
+
+    private static int lerpArgb(int c0, int c1, float t) {
+        float k = Math.max(0f, Math.min(1f, t));
+        int a0 = Color.alpha(c0), r0 = Color.red(c0), g0 = Color.green(c0), b0 = Color.blue(c0);
+        int a1 = Color.alpha(c1), r1 = Color.red(c1), g1 = Color.green(c1), b1 = Color.blue(c1);
+        int a = Math.round(a0 + (a1 - a0) * k);
+        int r = Math.round(r0 + (r1 - r0) * k);
+        int g = Math.round(g0 + (g1 - g0) * k);
+        int b = Math.round(b0 + (b1 - b0) * k);
+        return Color.argb(a, r, g, b);
+    }
+
+    private static void applyPopupContrastForTheme(
+            Object fragment,
+            Context ctx,
+            boolean infoIsDark,
+            int explicitTitleColor,
+            int explicitBatTextColor,
+            int explicitBatFgColor
+    ) {
+        if (fragment == null || ctx == null) return;
+        int titleColor = explicitTitleColor != 0
+                ? explicitTitleColor
+                : (infoIsDark ? 0xFFFFFFFF : 0xFF1A1A1A);
+        int batColor = explicitBatTextColor != 0
+                ? explicitBatTextColor
+                : (infoIsDark ? 0xF2FFFFFF : 0xFF1A1A1A);
+        int batFillColor = explicitBatFgColor != 0 ? explicitBatFgColor : batColor;
+        int lowRedColor = infoIsDark ? 0xFFFF453A : 0xFFE53935;
+        applyPopupContrastColors(fragment, titleColor, batColor, batFillColor, lowRedColor, infoIsDark ? 1f : 0f);
+    }
+
+    private static void applyPopupContrastColors(
+            Object fragment,
+            int titleColor,
+            int batColor,
+            int batFillColor,
+            int lowRedColor,
+            float darkShadowWeight
+    ) {
+        if (fragment == null) return;
+        Class<?> cls = fragment.getClass();
+        float w = Math.max(0f, Math.min(1f, darkShadowWeight));
+        int shadowAlpha = Math.round(0x80 * w);
+        int shadowColor = shadowAlpha > 0 ? Color.argb(shadowAlpha, 0, 0, 0) : Color.TRANSPARENT;
+
+        View titleView = getFieldView(cls, fragment, "m");
+        if (titleView instanceof TextView) {
+            TextView tv = (TextView) titleView;
+            tv.setTextColor(titleColor);
+            tv.setShadowLayer(
+                    w > 0.02f ? 3.5f * w : 0f,
+                    0f, w > 0.02f ? w : 0f,
+                    shadowColor);
+        }
+
+        // Keep battery containers transparent (zero white boxes) like official OPPO Melody
+        for (String cName : new String[]{"i", "j", "k", "l"}) {
+            View container = getFieldView(cls, fragment, cName);
+            if (container != null) {
+                container.setBackground(null);
+            }
+        }
+
+        ColorStateList shellCsl = ColorStateList.valueOf(batColor);
+        ColorStateList normalFillCsl = ColorStateList.valueOf(batFillColor);
+        ColorStateList lowFillCsl = ColorStateList.valueOf(lowRedColor);
+
+        String[][] batTuples = new String[][]{
+                {"C", "D", "E"},
+                {"o", "p", "r"},
+                {"s", "t", "u"},
+                {"v", "w", "x"}
+        };
+        for (String[] tuple : batTuples) {
+            View pbView = getFieldView(cls, fragment, tuple[0]);
+            if (pbView instanceof ProgressBar) {
+                ProgressBar pb = (ProgressBar) pbView;
+                pb.setForegroundTintMode(PorterDuff.Mode.SRC_IN);
+                pb.setForegroundTintList(shellCsl);
+                pb.setProgressTintMode(PorterDuff.Mode.SRC_IN);
+                pb.setProgressTintList(pb.getProgress() <= 20 ? lowFillCsl : normalFillCsl);
+            }
+            View tvView = getFieldView(cls, fragment, tuple[1]);
+            if (tvView instanceof TextView) {
+                TextView tv = (TextView) tvView;
+                tv.setTextColor(batColor);
+                tv.setShadowLayer(
+                        w > 0.02f ? 2.5f * w : 0f,
+                        0f, w > 0.02f ? w : 0f,
+                        shadowColor);
+            }
+            View chgView = getFieldView(cls, fragment, tuple[2]);
+            if (chgView instanceof ImageView) {
+                ImageView chgIv = (ImageView) chgView;
+                chgIv.setImageTintMode(PorterDuff.Mode.SRC_IN);
+                chgIv.setImageTintList(shellCsl);
+            }
+        }
+    }
+
+    private static void resetPopupContrast(Object fragment) {
+        if (fragment == null) return;
+        Class<?> cls = fragment.getClass();
+        View titleView = getFieldView(cls, fragment, "m");
+        if (titleView instanceof TextView) {
+            ((TextView) titleView).setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
+        }
+        for (String cName : new String[]{"i", "j", "k", "l"}) {
+            View container = getFieldView(cls, fragment, cName);
+            if (container != null) {
+                container.setBackground(null);
+            }
+        }
+        for (String pbName : new String[]{"C", "o", "s", "v"}) {
+            View pbView = getFieldView(cls, fragment, pbName);
+            if (pbView instanceof ProgressBar) {
+                ProgressBar pb = (ProgressBar) pbView;
+                pb.setForegroundTintList(null);
+                pb.setProgressTintList(null);
+            }
+        }
+        for (String chgName : new String[]{"E", "r", "u", "x"}) {
+            View chgView = getFieldView(cls, fragment, chgName);
+            if (chgView instanceof ImageView) {
+                ((ImageView) chgView).setImageTintList(null);
+            }
+        }
+        for (String tvName : new String[]{"D", "p", "t", "w"}) {
+            View tvView = getFieldView(cls, fragment, tvName);
+            if (tvView instanceof TextView) {
+                ((TextView) tvView).setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT);
+            }
+        }
+    }
+
+    private static ViewGroup resolvePopupCardRoot(Object fragment) {
+        Class<?> cls = fragment.getClass();
+        View anchor = getFieldView(cls, fragment, "m");
+        if (anchor == null) anchor = getFieldView(cls, fragment, "h");
+        if (anchor == null) anchor = getFieldView(cls, fragment, "B");
+        if (anchor != null && anchor.getParent() instanceof ViewGroup) {
+            return (ViewGroup) anchor.getParent();
+        }
+        try {
+            Method gv = findMethod(cls, "getView");
+            Object v = gv != null ? gv.invoke(fragment) : null;
+            if (v instanceof ViewGroup) {
+                return (ViewGroup) v;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static FrameLayout ensureThemeLayerView(ViewGroup cardRoot, PopupThemeHandle handle) {
+        for (int i = 0; i < cardRoot.getChildCount(); i++) {
+            View ch = cardRoot.getChildAt(i);
+            if ("sonypods_theme_bg_layer".equals(ch.getTag()) && ch instanceof FrameLayout) {
+                handle.themeLayer = (FrameLayout) ch;
+                return (FrameLayout) ch;
+            }
+        }
+        FrameLayout layer = new FrameLayout(cardRoot.getContext());
+        layer.setTag("sonypods_theme_bg_layer");
+        ViewGroup.LayoutParams lp = null;
+        try {
+            Class<?> clLpCls = Class.forName(
+                    "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams",
+                    false,
+                    cardRoot.getClass().getClassLoader());
+            Constructor<?> ctor = clLpCls.getConstructor(int.class, int.class);
+            lp = (ViewGroup.LayoutParams) ctor.newInstance(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            for (String fName : new String[]{"leftToLeft", "rightToRight", "topToTop", "bottomToBottom"}) {
+                try {
+                    Field f = clLpCls.getField(fName);
+                    f.setInt(lp, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (lp == null) {
+            lp = new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        }
+        cardRoot.addView(layer, 0, lp);
+        handle.themeLayer = layer;
+        return layer;
+    }
+
+    private static ImageView buildThemeImageView(
+            Context ctx, File imgFile, int blurRadius, ImageView.ScaleType scaleType, PopupThemeHandle handle) {
+        ImageView iv = new ImageView(ctx);
+        iv.setScaleType(scaleType != null ? scaleType : ImageView.ScaleType.CENTER_CROP);
+        try {
+            if (Build.VERSION.SDK_INT >= 28) {
+                ImageDecoder.Source src = ImageDecoder.createSource(imgFile);
+                Drawable d = ImageDecoder.decodeDrawable(src);
+                iv.setImageDrawable(d);
+                if (d instanceof AnimatedImageDrawable) {
+                    AnimatedImageDrawable aid = (AnimatedImageDrawable) d;
+                    aid.setRepeatCount(AnimatedImageDrawable.REPEAT_INFINITE);
+                    aid.start();
+                    if (handle != null) {
+                        handle.animDrawables.add(aid);
+                    }
+                }
+            } else {
+                iv.setImageURI(Uri.fromFile(imgFile));
+            }
+            if (blurRadius > 0 && Build.VERSION.SDK_INT >= 31) {
+                float r = Math.max(1f, Math.min(45f, blurRadius * 0.9f));
+                iv.setRenderEffect(RenderEffect.createBlurEffect(r, r, Shader.TileMode.CLAMP));
+            }
+        } catch (Throwable t) {
+            XposedCompat.debug("buildThemeImageView failed: " + t.getMessage());
+        }
+        return iv;
+    }
+
+    private static View createPopupThemeVideoView(
+            Object fragment, Context ctx, File videoFile, boolean useAlphaMovieView, boolean centerCrop) {
+        if (!useAlphaMovieView) {
+            return new ThemeLoopVideoView(ctx, videoFile, centerCrop, true);
+        }
+        ClassLoader cl = fragment.getClass().getClassLoader();
+        try {
+            Class<?> alphaCls = XposedCompat.findClassIfExists(
+                    "com.heytap.mydevices.plugin.airpods.ui.view.AlphaMovieView", cl);
+            if (alphaCls != null) {
+                Constructor<?> ctor = alphaCls.getConstructor(Context.class);
+                View v = (View) ctor.newInstance(ctx);
+                alphaCls.getMethod("setMute", boolean.class).invoke(v, true);
+                alphaCls.getMethod("setLooping", boolean.class).invoke(v, true);
+                alphaCls.getMethod("setScaleType", int.class).invoke(v, 0);
+                alphaCls.getMethod("setDataSource", Uri.class).invoke(v, Uri.fromFile(videoFile));
+                alphaCls.getMethod("start").invoke(v);
+                return v;
+            }
+        } catch (Throwable t) {
+            XposedCompat.debug("AlphaMovieView init failed: " + t.getMessage());
+        }
+        return new ThemeLoopVideoView(ctx, videoFile, centerCrop, true);
+    }
+
+    private static View createPopupThemeLottieView(
+            Object fragment, Context ctx, File jsonFile, String cacheKey) {
+        try {
+            ClassLoader cl = fragment.getClass().getClassLoader();
+            Class<?> lottieCls = XposedCompat.findClassIfExists("com.airbnb.lottie.LottieAnimationView", cl);
+            if (lottieCls == null) return null;
+            Constructor<?> ctor = lottieCls.getConstructor(Context.class);
+            View v = (View) ctor.newInstance(ctx);
+            if (v instanceof ImageView) {
+                ((ImageView) v).setScaleType(ImageView.ScaleType.CENTER_CROP);
+            }
+            try {
+                lottieCls.getMethod("setRepeatCount", int.class).invoke(v, -1);
+            } catch (Throwable ignored) {
+            }
+            try (InputStream is = new FileInputStream(jsonFile)) {
+                lottieCls.getMethod("setAnimation", InputStream.class, String.class)
+                        .invoke(v, is, cacheKey);
+            }
+            lottieCls.getMethod("playAnimation").invoke(v);
+            return v;
+        } catch (Throwable t) {
+            XposedCompat.debug("LottieAnimationView init failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static int parseColorSafe(String hex) {
+        if (hex == null || hex.trim().isEmpty()) return 0;
+        try {
+            String clean = hex.trim();
+            if (!clean.startsWith("#")) clean = "#" + clean;
+            return Color.parseColor(clean);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static void playOpenToneAsync(Context ctx, PopupThemeHandle handle, File toneFile) {
+        try {
+            AudioManager am = ctx.getSystemService(AudioManager.class);
+            if (am != null && am.getRingerMode() != AudioManager.RINGER_MODE_NORMAL) {
+                return;
+            }
+            MediaPlayer mp = new MediaPlayer();
+            handle.soundPlayer = mp;
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            mp.setDataSource(toneFile.getAbsolutePath());
+            mp.setOnPreparedListener(MediaPlayer::start);
+            mp.setOnCompletionListener(player -> {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {
+                }
+                if (handle.soundPlayer == player) {
+                    handle.soundPlayer = null;
+                }
+            });
+            mp.setOnErrorListener((player, what, extra) -> {
+                try {
+                    player.release();
+                } catch (Throwable ignored) {
+                }
+                if (handle.soundPlayer == player) {
+                    handle.soundPlayer = null;
+                }
+                return true;
+            });
+            mp.prepareAsync();
+        } catch (Throwable t) {
+            XposedCompat.debug("playOpenToneAsync failed: " + t.getMessage());
+        }
     }
 
     private static void setFieldViewVisibility(Class<?> cls, Object target, String fieldName, int vis) {
@@ -2227,6 +3327,13 @@ public final class ColorOsMyDevicesHook {
         if (cfg == null) return true;
         cfg.reload(false);
         return cfg.myDevicesPanel;
+    }
+
+    private static boolean isOpenPopupHookEnabled() {
+        ConfigStore.HookConfig cfg = sCfg;
+        if (cfg == null) return true;
+        cfg.reload(false);
+        return cfg.openCasePopup || cfg.myDevicesPanel;
     }
 
     private static boolean isArtworkEnabled() {

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.nicochanyo.sonypods"
-    android:versionCode="1004"
-    android:versionName="1.0.4">
+    android:versionCode="1005"
+    android:versionName="1.0.5">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -13,11 +13,14 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <queries>
         <package android:name="com.heytap.mydevices" />
         <package android:name="com.oplus.wirelesssettings" />
         <package android:name="com.oplus.ota" />
+        <package android:name="com.oplus.melody" />
         <package android:name="com.android.settings" />
     </queries>
 
@@ -41,6 +44,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PopupThemeApplyActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="io.github.nicochanyo.sonypods.themeapply"
+            android:theme="@style/Theme.CouiSonyPods.TransparentTrampoline">
+            <intent-filter>
+                <action android:name="sonypods.coloros.action.APPLY_POPUP_THEME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name=".SonyAssetProvider"
             android:authorities="io.github.nicochanyo.sonypods.assets"
@@ -51,6 +68,19 @@
             android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="io.github.nicochanyo.sonypods.XposedService"
             android:exported="true" />
+
+        <receiver
+            android:name=".PopupThemeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="sonypods.coloros.action.APPLY_POPUP_THEME" />
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name=".PopupThemeService"
+            android:exported="true"
+            android:foregroundServiceType="dataSync" />
 
     </application>
 </manifest>

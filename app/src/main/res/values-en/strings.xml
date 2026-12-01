@@ -28,11 +28,11 @@
     <!-- Top Status Card -->
     <string name="status_title_active">Module Active</string>
     <string name="status_title_inactive">Module Inactive</string>
-    <string name="status_sub_active">v1.0.4 · API 102</string>
+    <string name="status_sub_active">v1.0.5 · API 102</string>
     <string name="status_sub_inactive">Enable module in LSPosed and restart Bluetooth</string>
     <string name="badge_api_102">API 102</string>
 
-    <string name="chip_version">v1.0.4</string>
+    <string name="chip_version">v1.0.5</string>
     <string name="chip_coloros">ColorOS 16/17</string>
     <string name="chip_lsposed">API 102</string>
 
@@ -231,6 +231,8 @@
     <string name="btn_update_download">Download Update APK</string>
     <string name="btn_update_open_repo">Open Repo</string>
     <string name="dialog_changelog_title">Changelog</string>
+    <string name="changelog_v105_title">v1.0.5</string>
+    <string name="changelog_v105_body" formatted="false">• Added open-case popup themes: integrates OPPO Melody PersonalDress &amp; custom dress, plus local photo/video backdrops overlaid with Sony headphone artwork\n• Refined playback &amp; readability: matches official video timing and auto-dismiss delay with light/dark adaptation and smooth battery/text contrast transitions\n• Improved theme store experience: live download progress &amp; &quot;In Use&quot; badge sync, clear notice for unsupported tone items, and fixes for network errors &amp; popup fallback</string>
     <string name="changelog_v104_title">v1.0.4</string>
     <string name="changelog_v104_body" formatted="false">• Optimized Bluetooth scanning for battery life with 3-tier automatic step-down and low-power standby while preserving fast open-case popups\n• Reduced connected headset polling overhead by removing idle thread wakeups and extending screen-off intervals\n• Silenced verbose background logs when Debug Mode is off to cut unnecessary wakeups</string>
     <string name="changelog_v103_title">v1.0.3</string>
@@ -304,4 +306,21 @@
     <string name="toast_custom_art_cleared">Restored default artwork</string>
     <string name="toast_native_panel_failed">Could not open card; check connection and scope</string>
     <string name="toast_preview_popup_failed">Could not launch popup preview</string>
+    <string name="pref_popup_theme_title">Popup Theme</string>
+    <string name="pref_popup_theme_summary">Use OPPO Melody PersonalDress themes or custom local media</string>
+    <string name="pref_popup_theme_default">Default (Official Artwork)</string>
+    <string name="popup_theme_sheet_sub">Apply official OPPO Melody popup animations, custom dress, or local photo/video</string>
+    <string name="popup_theme_cur_label">Current theme: %1$s</string>
+    <string name="popup_theme_open_melody">Browse Themes in OPPO Melody</string>
+    <string name="popup_theme_open_melody_sub">Tap Apply inside Melody PersonalDress to sync automatically</string>
+    <string name="popup_theme_pick_local">Pick Local Photo or Video</string>
+    <string name="popup_theme_pick_local_sub">Supports PNG, JPG, WebP, and looping MP4 animations</string>
+    <string name="popup_theme_sound_title">Open-Case Tone (Phone Speaker)</string>
+    <string name="popup_theme_sound_sub">Plays the theme preview tone on the phone when the popup opens</string>
+    <string name="popup_theme_clear">Restore Default Popup</string>
+    <string name="popup_theme_preview">Preview Popup</string>
+    <string name="toast_popup_theme_applied">Applied popup theme: %1$s</string>
+    <string name="toast_popup_theme_failed">Failed to apply theme: %1$s</string>
+    <string name="toast_popup_theme_cleared">Restored default popup</string>
+    <string name="toast_popup_theme_open_failed">Unable to open OPPO Melody PersonalDress</string>
 </resources>
