@@ -231,6 +231,8 @@
     <string name="btn_update_download">下載更新 APK</string>
     <string name="btn_update_open_repo">開啟倉庫頁面</string>
     <string name="dialog_changelog_title">更新日誌</string>
+    <string name="changelog_v106_title">v1.0.6</string>
+    <string name="changelog_v106_body" formatted="false">• 修復公共場合誤彈他人 Sony 耳機配對彈窗：收緊近距離 RSSI 門檻、嚴格區分 V1／V2 協定配對模式與非配對 Fast Pair 廣播，並修正跨 RPA 誤關聯與關閉冷卻重置\n• 修正配對模式 BLE 偵測延遲與彈窗重複彈出，並最佳化歡律主題頁對原版 OPPO 耳機彈窗的隔離防護</string>
     <string name="changelog_v105_title">v1.0.5</string>
     <string name="changelog_v105_body" formatted="false">• 新增開蓋彈窗主題：整合歡律個人化主題與自訂裝扮，亦支援本機圖片／影片背景疊加 Sony 耳機圖示\n• 最佳化動效與辨識度：對齊官方影片播放與自動關閉時序，支援深淺色切換及電量文字平滑變色過渡\n• 完善主題商店體驗：即時同步下載進度與「使用中」標籤，標註耳機提示音不支援，並修復無網路提示與彈窗回退問題</string>
     <string name="changelog_v104_title">v1.0.4</string>

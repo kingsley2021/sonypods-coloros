@@ -96,6 +96,8 @@ public final class ColorOsMyDevicesHook {
     private static volatile String sLastLaunchedPopupModel = "";
     private static volatile boolean sLastLaunchedPopupConnected;
     private static volatile long sLastLaunchedPopupMs;
+    private static volatile long sLastUnpairedLaunchMs;
+    private static volatile String sLastUnpairedLaunchKey = "";
     private static volatile Object sLastCapsuleHelper;
     private static volatile String sLastCapsuleMac = "";
     private static volatile String sLastCapsuleModel = "";
@@ -1066,10 +1068,25 @@ public final class ColorOsMyDevicesHook {
                             sc.model);
                 }
 
+                long now = SystemClock.elapsedRealtime();
+                String launchKey = (devMac != null && !devMac.isEmpty()) ? devMac : finalModel;
+                if (isConnected) {
+                    sLastUnpairedLaunchMs = 0L;
+                    sLastUnpairedLaunchKey = "";
+                } else if (launchKey != null
+                        && launchKey.equalsIgnoreCase(sLastUnpairedLaunchKey)
+                        && sLastUnpairedLaunchMs != 0L
+                        && (now - sLastUnpairedLaunchMs) < 18_000L) {
+                    return;
+                } else {
+                    sLastUnpairedLaunchMs = now;
+                    sLastUnpairedLaunchKey = launchKey != null ? launchKey : "";
+                }
+
                 sLastLaunchedPopupMac = devMac;
                 sLastLaunchedPopupModel = finalModel;
                 sLastLaunchedPopupConnected = isConnected;
-                sLastLaunchedPopupMs = SystemClock.elapsedRealtime();
+                sLastLaunchedPopupMs = now;
 
                 Intent launch = new Intent();
                 launch.setClassName("com.heytap.mydevices",
@@ -1260,6 +1277,8 @@ public final class ColorOsMyDevicesHook {
             XposedCompat.hookAllMethods(contentCls, "onDestroyView", new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(XposedCompat.MethodHookParam param) {
+                    sLastUnpairedLaunchMs = 0L;
+                    sLastUnpairedLaunchKey = "";
                     unregisterPopupReceiver(param.thisObject);
                     releasePopupThemeHandle(param.thisObject);
                 }
@@ -1726,6 +1745,8 @@ public final class ColorOsMyDevicesHook {
     }
 
     private static void sendDismissPairingCommand(Context ctx, BluetoothDevice dev, SonyCtx sony) {
+        sLastUnpairedLaunchMs = 0L;
+        sLastUnpairedLaunchKey = "";
         if (ctx == null) return;
         try {
             Intent cmd = new Intent(ConfigStore.ACTION_COMMAND);

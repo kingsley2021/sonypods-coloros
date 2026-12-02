@@ -38,8 +38,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -79,6 +82,10 @@ public final class ColorOsMelodyHook {
     private static volatile WeakReference<Object> sActiveDetailFragment;
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static final AtomicInteger sThemeFetchSeq = new AtomicInteger(0);
+    private static final long SONY_APPLY_SUPPRESS_TTL_MS = 8_000L;
+    private static volatile long sSonyApplySuppressUntilMs = 0L;
+    private static final Set<Activity> sForegroundSonyActivities =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private ColorOsMelodyHook() {
     }
@@ -655,6 +662,26 @@ public final class ColorOsMelodyHook {
                     ensureStateReceiver(act.getApplicationContext());
                     markSonyDressSession(act, firstNonEmpty(mac, SYNTHETIC_SONY_MAC), in.getStringExtra("device_name"));
                     refreshAppliedThemeFromProviderAsync(act);
+                    sForegroundSonyActivities.add(act);
+                } else if (isIntentNonSonyMac(in)) {
+                    sForegroundSonyActivities.remove(act);
+                    sSonyApplySuppressUntilMs = 0L;
+                }
+            }
+        });
+        XposedCompat.hookAllMethods(actCls, "onPause", new XposedCompat.XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                if (param.thisObject instanceof Activity) {
+                    sForegroundSonyActivities.remove((Activity) param.thisObject);
+                }
+            }
+        });
+        XposedCompat.hookAllMethods(actCls, "onDestroy", new XposedCompat.XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                if (param.thisObject instanceof Activity) {
+                    sForegroundSonyActivities.remove((Activity) param.thisObject);
                 }
             }
         });
@@ -680,11 +707,14 @@ public final class ColorOsMelodyHook {
                 "com.oplus.melody.ui.component.detail.dress.PersonalDressActivity", cl));
         hookDressHostActivity(XposedCompat.findClassIfExists(
                 "com.oplus.melody.ui.component.detail.dress.PersonalDressSeriesDetailActivity", cl));
+        hookSonyChildDressForeground(XposedCompat.findClassIfExists(
+                "com.oplus.melody.ui.component.detail.dress.PersonalDressDetailActivity", cl));
 
         // 2) Keep CustomDressActivity alive and seeded with spoofed product_id
         Class<?> customActCls = XposedCompat.findClassIfExists(
                 "com.oplus.melody.ui.component.detail.dress.custom.CustomDressActivity", cl);
         if (customActCls != null) {
+            hookSonyChildDressForeground(customActCls);
             XposedCompat.hookAllMethods(customActCls, "onCreate", new XposedCompat.XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
@@ -818,6 +848,7 @@ public final class ColorOsMelodyHook {
                         return;
                     }
                     updateAppliedSonyThemeId(themeId);
+                    sSonyApplySuppressUntilMs = SystemClock.elapsedRealtime() + SONY_APPLY_SUPPRESS_TTL_MS;
                     Context ctx = sAppContext;
                     if (themeId.startsWith("popup-") && ctx != null) {
                         forwardCustomDressToSonyPods(ctx, themeId);
@@ -836,6 +867,72 @@ public final class ColorOsMelodyHook {
         hookSuppressDiscoveryDialog(cl);
     }
 
+    private static String extractIntentMac(Intent intent) {
+        if (intent == null) return "";
+        String[] keys = {"device_mac_info", "device_id", "address", "mac", "device_address"};
+        for (String k : keys) {
+            try {
+                String v = intent.getStringExtra(k);
+                if (v != null && !v.trim().isEmpty()) {
+                    return v.trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static boolean isIntentNonSonyMac(Intent intent) {
+        String mac = extractIntentMac(intent);
+        return !mac.isEmpty() && !isSonyDressSession(mac);
+    }
+
+    private static void hookSonyChildDressForeground(Class<?> actCls) {
+        if (actCls == null) return;
+        XposedCompat.hookAllMethods(actCls, "onResume", new XposedCompat.XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                if (!(param.thisObject instanceof Activity)) return;
+                Activity act = (Activity) param.thisObject;
+                Intent in = act.getIntent();
+                if (in != null && isIntentNonSonyMac(in)) {
+                    sForegroundSonyActivities.remove(act);
+                    return;
+                }
+                boolean explicitSony = in != null && (in.getBooleanExtra("sonypods_dress_session", false)
+                        || isSonyDressSession(extractIntentMac(in)));
+                if (explicitSony || isAnySonyDressSessionActive()) {
+                    sForegroundSonyActivities.add(act);
+                }
+            }
+        });
+        XposedCompat.hookAllMethods(actCls, "onPause", new XposedCompat.XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                if (param.thisObject instanceof Activity) {
+                    sForegroundSonyActivities.remove((Activity) param.thisObject);
+                }
+            }
+        });
+        XposedCompat.hookAllMethods(actCls, "onDestroy", new XposedCompat.XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
+                if (param.thisObject instanceof Activity) {
+                    sForegroundSonyActivities.remove((Activity) param.thisObject);
+                }
+            }
+        });
+    }
+
+    private static boolean shouldSuppressDiscoveryDialog(Intent intent) {
+        String mac = extractIntentMac(intent);
+        if (!mac.isEmpty() && !isSonyDressSession(mac)) {
+            return false;
+        }
+        return !sForegroundSonyActivities.isEmpty()
+                || SystemClock.elapsedRealtime() <= sSonyApplySuppressUntilMs;
+    }
+
     private static boolean isMelodyDiscoveryDialogIntent(Intent intent) {
         if (intent == null) return false;
         ComponentName cn = intent.getComponent();
@@ -850,22 +947,24 @@ public final class ColorOsMelodyHook {
         XposedCompat.hookAllMethods(Activity.class, "startActivityForResult", new XposedCompat.XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
-                if (param.args != null && param.args.length > 0 && param.args[0] instanceof Intent
-                        && isAnySonyDressSessionActive()
-                        && isMelodyDiscoveryDialogIntent((Intent) param.args[0])) {
-                    XposedCompat.log("Suppressed Melody DiscoveryDialogActivity launch (Activity) during Sony dress session");
-                    param.setResult(null);
+                if (param.args != null && param.args.length > 0 && param.args[0] instanceof Intent) {
+                    Intent in = (Intent) param.args[0];
+                    if (isMelodyDiscoveryDialogIntent(in) && shouldSuppressDiscoveryDialog(in)) {
+                        XposedCompat.log("Suppressed Melody DiscoveryDialogActivity launch (Activity) during Sony dress session");
+                        param.setResult(null);
+                    }
                 }
             }
         });
         XposedCompat.hookAllMethods(android.content.ContextWrapper.class, "startActivity", new XposedCompat.XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(XposedCompat.MethodHookParam param) {
-                if (param.args != null && param.args.length > 0 && param.args[0] instanceof Intent
-                        && isAnySonyDressSessionActive()
-                        && isMelodyDiscoveryDialogIntent((Intent) param.args[0])) {
-                    XposedCompat.log("Suppressed Melody DiscoveryDialogActivity launch (Context) during Sony dress session");
-                    param.setResult(null);
+                if (param.args != null && param.args.length > 0 && param.args[0] instanceof Intent) {
+                    Intent in = (Intent) param.args[0];
+                    if (isMelodyDiscoveryDialogIntent(in) && shouldSuppressDiscoveryDialog(in)) {
+                        XposedCompat.log("Suppressed Melody DiscoveryDialogActivity launch (Context) during Sony dress session");
+                        param.setResult(null);
+                    }
                 }
             }
         });
@@ -884,9 +983,9 @@ public final class ColorOsMelodyHook {
                 }
 
                 private void finishIfSonySession(Object target) {
-                    if (target instanceof Activity && isAnySonyDressSessionActive()) {
+                    if (target instanceof Activity) {
                         Activity act = (Activity) target;
-                        if (!act.isFinishing()) {
+                        if (shouldSuppressDiscoveryDialog(act.getIntent()) && !act.isFinishing()) {
                             act.finish();
                             act.overridePendingTransition(0, 0);
                         }
@@ -1383,6 +1482,7 @@ public final class ColorOsMelodyHook {
                 invokeStringGetter(dataObj, "getToneUrl"));
 
         final String displayLabel = title.isEmpty() ? themeId : title;
+        sSonyApplySuppressUntilMs = SystemClock.elapsedRealtime() + SONY_APPLY_SUPPRESS_TTL_MS;
         sActiveDetailFragment = detailFragment != null ? new WeakReference<>(detailFragment) : null;
         if (!themeId.isEmpty()) {
             sDownloadingThemeId = themeId;

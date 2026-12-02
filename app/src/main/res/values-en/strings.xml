@@ -231,6 +231,8 @@
     <string name="btn_update_download">Download Update APK</string>
     <string name="btn_update_open_repo">Open Repo</string>
     <string name="dialog_changelog_title">Changelog</string>
+    <string name="changelog_v106_title">v1.0.6</string>
+    <string name="changelog_v106_body" formatted="false">• Fixed false pairing popups for nearby Sony headphones in public places: tightened close-range RSSI threshold, strictly distinguished Tandem V1/V2 pairing mode from non-discoverable Fast Pair broadcasts, and fixed cross-RPA mis-correlation &amp; dismiss cooldown reset\n• Fixed pairing BLE detection delay &amp; duplicate re-popups, and tightened Melody DiscoveryDialog isolation so native OPPO earbuds popups are never affected</string>
     <string name="changelog_v105_title">v1.0.5</string>
     <string name="changelog_v105_body" formatted="false">• Added open-case popup themes: integrates OPPO Melody PersonalDress &amp; custom dress, plus local photo/video backdrops overlaid with Sony headphone artwork\n• Refined playback &amp; readability: matches official video timing and auto-dismiss delay with light/dark adaptation and smooth battery/text contrast transitions\n• Improved theme store experience: live download progress &amp; &quot;In Use&quot; badge sync, clear notice for unsupported tone items, and fixes for network errors &amp; popup fallback</string>
     <string name="changelog_v104_title">v1.0.4</string>

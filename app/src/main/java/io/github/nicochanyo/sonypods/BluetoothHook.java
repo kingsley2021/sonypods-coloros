@@ -61,13 +61,14 @@ public final class BluetoothHook {
             new AtomicReference<>();
     private static final Map<String, SonyTandemSession> SESSIONS = new ConcurrentHashMap<>();
     private static final long POPUP_COOLDOWN_MS = 8_000L;
-    private static final long PAIRING_POPUP_COOLDOWN_MS = 4_000L;
-    private static final long DISMISS_POPUP_COOLDOWN_MS = 20_000L;
-    private static final long BLE_EDGE_ABSENCE_MS = 2_000L;
+    private static final long PAIRING_POPUP_COOLDOWN_MS = 30_000L;
+    private static final long DISMISS_POPUP_COOLDOWN_MS = 60_000L;
+    private static final long BLE_EDGE_ABSENCE_MS = 12_000L;
     private static final long BOOT_POPUP_GRACE_MS = 45_000L;
     private static final long DISCONNECT_GRACE_MS = 1_500L;
-    private static final int OPEN_CASE_MIN_RSSI = -88;
-    private static final int FAST_PAIR_MIN_RSSI = -88;
+    private static final int OPEN_CASE_MIN_RSSI = -70;
+    private static final int FAST_PAIR_MIN_RSSI = -70;
+    private static final int LEGACY_V1_MIN_RSSI = -65;
     private static final long CONNECT_POPUP_BATTERY_WAIT_MS = 350L;
     private static final String ACTION_A2DP_CODEC_CONFIG_CHANGED =
             "android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED";
@@ -131,6 +132,8 @@ public final class BluetoothHook {
         boolean isSony;
         boolean hasFastPair;
         boolean isFastPairDiscoverable;
+        boolean isFastPairNonDiscoverable;
+        boolean isKnownSonyFastPair;
         boolean isLimitedDiscoverable;
         String modelName = "";
     }
@@ -139,13 +142,29 @@ public final class BluetoothHook {
         boolean isSony;
         boolean hasFastPair;
         boolean isFastPairDiscoverable;
+        boolean isFastPairNonDiscoverable;
+        boolean isKnownSonyFastPair;
         boolean isLimitedDiscoverable;
         String modelName = "";
         long lastSeenMs;
         boolean popupScheduled;
 
         boolean isPairingMode() {
-            return isSony && (isFastPairDiscoverable || isLimitedDiscoverable);
+            if (!isSony) {
+                return false;
+            }
+            if (isFastPairNonDiscoverable && !isFastPairDiscoverable) {
+                return false;
+            }
+            if (isFastPairDiscoverable) {
+                return true;
+            }
+            // Legacy Tandem V1 without Fast Pair (0xFE2C): require LE Limited Discoverable
+            // plus an explicit Sony model name and no Fast Pair service.
+            return !hasFastPair
+                    && isLimitedDiscoverable
+                    && !modelName.isEmpty()
+                    && !"Sony".equalsIgnoreCase(modelName);
         }
     }
 
@@ -866,14 +885,22 @@ public final class BluetoothHook {
                     }
 
                     int rssi = (Integer) param.args[7];
-                    boolean isSonyBle = parsed.isSony || parsed.isFastPairDiscoverable
-                            || (!advAddress.isEmpty() && SonyDeviceDetector.isRecentSonyBleMac(advAddress));
-                    if (isSonyBle && rssi >= OPEN_CASE_MIN_RSSI) {
+                    boolean isFastPairAdv = parsed.isFastPairDiscoverable
+                            && (parsed.isKnownSonyFastPair || parsed.isSony);
+                    boolean isLegacyV1PairingAdv = parsed.isSony
+                            && !parsed.hasFastPair
+                            && parsed.isLimitedDiscoverable;
+                    int minRssi = (parsed.hasFastPair || parsed.isFastPairDiscoverable)
+                            ? OPEN_CASE_MIN_RSSI
+                            : LEGACY_V1_MIN_RSSI;
+                    boolean isPotentialPairingAdv = isFastPairAdv || isLegacyV1PairingAdv;
+                    if (isPotentialPairingAdv && rssi >= minRssi) {
                         long now = SystemClock.elapsedRealtime();
                         synchronized (POPUP_LOCK) {
-                            if (sLastAnySonyBleSeenMs != 0L && (now - sLastAnySonyBleSeenMs) >= BLE_EDGE_ABSENCE_MS) {
+                            if (now >= sDismissSuppressUntilMs
+                                    && sLastAnySonyBleSeenMs != 0L
+                                    && (now - sLastAnySonyBleSeenMs) >= BLE_EDGE_ABSENCE_MS) {
                                 sLastPopupMs = 0L;
-                                sDismissSuppressUntilMs = 0L;
                             }
                             sLastAnySonyBleSeenMs = now;
                         }
@@ -882,7 +909,7 @@ public final class BluetoothHook {
                     if (!SESSIONS.isEmpty() || isPairingOrConnecting()) {
                         return;
                     }
-                    if (isSonyBle && rssi >= OPEN_CASE_MIN_RSSI && sPairingScanTier != SCAN_TIER_BURST) {
+                    if (isPotentialPairingAdv && rssi >= minRssi && sPairingScanTier != SCAN_TIER_BURST) {
                         long nowBoost = SystemClock.elapsedRealtime();
                         boolean suppressed;
                         synchronized (POPUP_LOCK) {
@@ -901,7 +928,7 @@ public final class BluetoothHook {
                             return;
                         }
                     }
-                    if (rssi < OPEN_CASE_MIN_RSSI || advAddress.isEmpty()) {
+                    if (rssi < minRssi || advAddress.isEmpty()) {
                         return;
                     }
                     handleSonyBleAdvForPopup(advAddress, parsed);
@@ -1128,13 +1155,16 @@ public final class BluetoothHook {
                         String fpModelExt = SonyDeviceDetector.getSonyFastPairModelName(fpIdExt);
                         if (!fpModelExt.isEmpty()) {
                             out.isFastPairDiscoverable = true;
+                            out.isKnownSonyFastPair = true;
                             out.isSony = true;
                             if (out.modelName.isEmpty()) {
                                 out.modelName = fpModelExt;
                             }
+                        } else {
+                            // Unlisted Fast Pair Model ID (MSB bit 7 can be 1 on V1/V2 models)
+                            out.isFastPairDiscoverable = true;
                         }
-                    }
-                    if (dataLen >= 5) {
+                    } else if (dataLen == 5) {
                         byte[] fpId = new byte[] {
                                 adv[dataStart + 2],
                                 adv[dataStart + 3],
@@ -1143,13 +1173,19 @@ public final class BluetoothHook {
                         String fpModel = SonyDeviceDetector.getSonyFastPairModelName(fpId);
                         if (!fpModel.isEmpty()) {
                             out.isFastPairDiscoverable = true;
+                            out.isKnownSonyFastPair = true;
                             out.isSony = true;
                             if (out.modelName.isEmpty()) {
                                 out.modelName = fpModel;
                             }
-                        } else if (dataLen == 5 && SonyDeviceDetector.isFastPairDiscoverablePayload(fpId)) {
+                        } else if (SonyDeviceDetector.isFastPairDiscoverablePayload(fpId)) {
+                            // Unlisted 3-byte Fast Pair Model ID (kept non-Sony unless confirmed on same MAC)
                             out.isFastPairDiscoverable = true;
+                        } else {
+                            out.isFastPairNonDiscoverable = true;
                         }
+                    } else if (dataLen >= 3) {
+                        out.isFastPairNonDiscoverable = true;
                     }
                 }
             } else if ((type == 0x08 || type == 0x09) && dataLen > 0) {
@@ -1176,7 +1212,9 @@ public final class BluetoothHook {
         String fpCorrModel = "";
         boolean sonyCorrMatch = false;
         synchronized (POPUP_LOCK) {
-            if (parsed.isSony && !parsed.modelName.isEmpty()
+            if (parsed.isSony
+                    && !parsed.isFastPairNonDiscoverable
+                    && !parsed.modelName.isEmpty()
                     && !"Sony".equalsIgnoreCase(parsed.modelName)) {
                 sLastSonyAdvMs = now;
                 sLastSonyAdvModel = parsed.modelName;
@@ -1184,7 +1222,7 @@ public final class BluetoothHook {
                     sonyCorrMatch = true;
                 }
             }
-            if (parsed.isFastPairDiscoverable) {
+            if (parsed.isKnownSonyFastPair) {
                 sLastFpDiscMs = now;
                 sLastFpDiscAddr = advAddress;
                 if (sLastSonyAdvMs != 0L && (now - sLastSonyAdvMs) <= CROSS_RPA_WINDOW_MS
@@ -1216,6 +1254,12 @@ public final class BluetoothHook {
                 merged.hasFastPair = true;
                 if (parsed.isFastPairDiscoverable) {
                     merged.isFastPairDiscoverable = true;
+                    merged.isFastPairNonDiscoverable = false;
+                } else if (parsed.isFastPairNonDiscoverable && !merged.isFastPairDiscoverable) {
+                    merged.isFastPairNonDiscoverable = true;
+                }
+                if (parsed.isKnownSonyFastPair) {
+                    merged.isKnownSonyFastPair = true;
                 }
             }
             if (parsed.isLimitedDiscoverable) {
@@ -1230,7 +1274,7 @@ public final class BluetoothHook {
                     merged.modelName = fpCorrModel;
                 }
             }
-            if (sonyCorrMatch) {
+            if (sonyCorrMatch && !merged.isFastPairNonDiscoverable) {
                 merged.hasFastPair = true;
                 merged.isFastPairDiscoverable = true;
             }
@@ -2391,9 +2435,7 @@ public final class BluetoothHook {
                 } else {
                     scanMode = ScanSettings.SCAN_MODE_LOW_POWER;
                 }
-                int matchMode = (targetTier == SCAN_TIER_BURST)
-                        ? ScanSettings.MATCH_MODE_AGGRESSIVE
-                        : ScanSettings.MATCH_MODE_STICKY;
+                int matchMode = ScanSettings.MATCH_MODE_AGGRESSIVE;
                 ScanSettings.Builder sb = new ScanSettings.Builder()
                         .setScanMode(scanMode)
                         .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)

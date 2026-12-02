@@ -849,6 +849,7 @@ public final class LivingFlowUpdatePages {
         }
 
         int[] verTitles = new int[]{
+                R.string.changelog_v106_title,
                 R.string.changelog_v105_title,
                 R.string.changelog_v104_title,
                 R.string.changelog_v103_title,
@@ -857,6 +858,7 @@ public final class LivingFlowUpdatePages {
                 R.string.changelog_v100_title
         };
         int[] verBodies = new int[]{
+                R.string.changelog_v106_body,
                 R.string.changelog_v105_body,
                 R.string.changelog_v104_body,
                 R.string.changelog_v103_body,
